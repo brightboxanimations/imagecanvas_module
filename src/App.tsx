@@ -2,12 +2,13 @@ import React from 'react';
 import { Toolbar } from './components/Toolbar';
 import { CanvasWorkspace } from './components/CanvasWorkspace';
 import { CanvasHUD } from './components/CanvasHUD';
+import { CanvasRail } from './components/CanvasRail';
 import { CropModal } from './components/CropModal';
 import { useCanvasStore } from './store/useCanvasStore';
 import './index.css';
 
 export default function App() {
-  const { activeTool, selectedId, images, updateImage, setActiveTool } = useCanvasStore();
+  const { activeTool, selectedId, images, updateImage, setActiveTool, canvasRailWidth } = useCanvasStore();
   const selectedImage = images.find(image => image.id === selectedId);
   const selectedCrop = selectedImage?.crop || { left: 0, right: 0, top: 0, bottom: 0 };
   const selectedCropRect = {
@@ -19,9 +20,13 @@ export default function App() {
 
   return (
     <div className="app-container">
-      <div className="canvas-area">
+      <div
+        className="canvas-area"
+        style={{ '--canvas-rail-space': `${canvasRailWidth + 36}px` } as React.CSSProperties}
+      >
         <CanvasWorkspace />
         <CanvasHUD />
+        <CanvasRail />
         <Toolbar />
         {activeTool === 'crop' && selectedImage && (
           <CropModal

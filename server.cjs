@@ -6,7 +6,7 @@ const fs = require('fs');
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '80mb' }));
+app.use(express.json({ limit: '200mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 const generatedDir = path.join(__dirname, 'public', 'generated');
@@ -126,6 +126,22 @@ const extractGeminiText = (data) => {
 
 const sanitizePromptForPixverse = (prompt) => String(prompt || '').slice(0, 4900);
 
+const IMAGE_MODEL_PRESETS = {
+  'nano-banana-2': { model: 'gemini-3.1-flash', quality: '2160p' },
+  'nano-banana-2-4k': { model: 'gemini-3.1-flash', quality: '2160p' },
+  'gemini-3.1-flash': { model: 'gemini-3.1-flash', quality: '2160p' },
+  'nano-banana-pro-2k': { model: 'gemini-3.0', quality: '1440p' },
+  'nano-banana-pro': { model: 'gemini-3.0', quality: '1440p' },
+  'gemini-3.0': { model: 'gemini-3.0', quality: '1440p' },
+  'gpt2-2k-medium': { model: 'gpt-image-2.0', quality: '1440p', detailLevel: 'medium' },
+  'gpt-image-2.0': { model: 'gpt-image-2.0', quality: '1440p', detailLevel: 'medium' },
+};
+
+const resolveModelPreset = (model) => {
+  const key = String(model || 'gemini-3.1-flash');
+  return IMAGE_MODEL_PRESETS[key] || { model: key, quality: '2160p' };
+};
+
 const runPixverseImage = (args) => new Promise((resolve, reject) => {
   execFile('npx', ['pixverse-cli', 'create', 'image', ...args], { timeout: 600000, maxBuffer: 1024 * 1024 * 12 }, (err, stdout, stderr) => {
     if (err) {
@@ -147,45 +163,69 @@ const runPixverseImage = (args) => new Promise((resolve, reject) => {
 });
 
 app.post('/api/generate', async (req, res) => {
-  const { prompt, imageUrl, maskUrl, models } = req.body;
+  const {
+    prompt,
+    imageUrl,
+    referenceImageUrls = [],
+    models = ['gemini-3.1-flash'],
+    aspectRatio = '16:9',
+  } = req.body;
   if (!prompt) return res.status(400).json({ error: 'Missing prompt' });
 
-  // Simulate generating images for the requested models
-  // Models can be an array like ['nano-banana-pro', 'nano-banana-2', 'gpt2-medium']
   const results = [];
-  
-  for (const model of models) {
-    const attachPath = imageUrl ? path.join(__dirname, 'public', imageUrl) : '';
-    const imageArgs = attachPath && fs.existsSync(attachPath) ? ['--image', `"${attachPath}"`] : [];
-    
-    // Inpainting specific args
-    const maskArgs = maskUrl ? ['--mask', `"${maskUrl}"`] : [];
-    const commandType = maskUrl ? 'inpaint' : 'image';
 
-    const args = ['npx', 'pixverse-cli', 'create', commandType, '--prompt', JSON.stringify(prompt), ...imageArgs, ...maskArgs, '--model', model, '--json'];
-    
-    console.log(`[generate] CLI cmd for ${model}:`, args.join(' ').substring(0, 200));
-    
-    // For this prototype, we'll just mock the response to avoid blocking if the CLI isn't installed.
-    // In a real environment, you'd execute it like:
-    /*
+  for (const requestedModel of Array.isArray(models) && models.length ? models : ['gemini-3.1-flash']) {
+    const preset = resolveModelPreset(requestedModel);
+    const stamp = Date.now();
+    const imageInputs = [
+      resolveImageInput(imageUrl, `generate-source-${stamp}`),
+      ...referenceImageUrls
+        .slice(0, 8)
+        .map((url, index) => resolveImageInput(url, `generate-ref-${stamp}-${index + 1}`)),
+    ].filter(Boolean);
+    const imageArgs = imageInputs.length > 1
+      ? ['--images', ...imageInputs]
+      : imageInputs.length === 1
+        ? ['--image', imageInputs[0]]
+        : [];
+    const cliArgs = [
+      '--prompt', sanitizePromptForPixverse(prompt),
+      ...imageArgs,
+      '--model', preset.model,
+      '--quality', preset.quality,
+      '--aspect-ratio', aspectRatio,
+      ...(preset.detailLevel ? ['--detail-level', preset.detailLevel] : []),
+      '--json',
+    ];
+    console.log(`[generate] PixVerse image ${requestedModel}:`, cliArgs.slice(0, 10).join(' '));
     try {
-      const result = await new Promise((resolve, reject) => {
-        exec(args.join(' '), { timeout: 300000 }, (err, stdout) => {
-          if (err) return reject(err);
-          try { resolve(JSON.parse(stdout)); } catch { resolve({ url: 'mock_result.jpg' }); }
-        });
-      });
-      results.push({ model, result });
-    } catch (e) {
-      console.error(e);
-      results.push({ model, error: e.message });
+      const result = await runPixverseImage(cliArgs);
+      const url = findImageUrl(result);
+      results.push({ model: preset.model, requestedModel, quality: preset.quality, url, result });
+    } catch (error) {
+      console.error('[generate] failed:', error);
+      results.push({ model: preset.model, requestedModel, error: error.message });
     }
-    */
-    results.push({ model, result: { url: imageUrl, msg: 'Generated simulated image for ' + model } });
   }
 
   res.json({ ok: true, results });
+});
+
+app.post('/api/upload-image', async (req, res) => {
+  const { dataUrl, name = 'upload' } = req.body;
+  if (!dataUrl) return res.status(400).json({ ok: false, error: 'Missing dataUrl' });
+  try {
+    const safeName = String(name).replace(/[^a-z0-9._-]+/gi, '-').slice(0, 80) || 'upload';
+    const filePath = saveDataUrl(dataUrl, `upload-${Date.now()}-${safeName}`);
+    if (!filePath) return res.status(400).json({ ok: false, error: 'Expected a data:image URL' });
+    res.json({
+      ok: true,
+      url: `/generated/${path.basename(filePath)}`,
+      localPath: filePath,
+    });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error.message || 'Upload failed' });
+  }
 });
 
 app.post('/api/heal-background', async (req, res) => {
@@ -334,6 +374,156 @@ app.post('/api/camera-agent-plan', async (req, res) => {
   } catch (error) {
     console.error('[camera-agent-plan] failed:', error);
     res.status(200).json({ ok: false, analysis: '', error: error.message || 'Camera agent failed' });
+  }
+});
+
+app.post('/api/creative-plan', async (req, res) => {
+  const {
+    canvasImageUrl,
+    referenceImageUrls = [],
+    userPrompt = '',
+    creativityLevel = 'medium',
+    creativeType = 'master shot',
+    genre = '3D animation',
+    model,
+  } = req.body;
+
+  if (!canvasImageUrl) {
+    return res.status(400).json({ ok: false, error: 'Missing canvasImageUrl' });
+  }
+
+  const apiKey = getPrivateEnvValue('GEMINI_API_KEY') || getPrivateEnvValue('GOOGLE_API_KEY');
+  if (!apiKey) {
+    const fallbackPrompt = sanitizePromptForPixverse([
+      `[TYPE] ${creativeType}.`,
+      `[GENRE FUSION] ${genre}, premium cinematic 3D animated feature-film design.`,
+      '[STYLE REFERENCES] Use a coherent award-winning visual language with expressive lighting, rich material texture, and strong composition.',
+      `[SCENE/SUBJECT DESCRIPTION] ${userPrompt || 'Create a beautiful, original composition from the canvas images.'}`,
+      '[CANVAS IMAGE INSTRUCTIONS] Use image 1 as the exact canvas reference collage. Preserve the most important subjects, shapes, color relationships, and spatial blocking while integrating everything into one seamless new image.',
+      '[TECHNICAL CLOSURE] Render one clean 4K 16:9 image, no guide marks, no UI, cohesive lighting, shadows, color palette, camera lens feel, and finished cinematic quality.',
+    ].join('\n'));
+    return res.json({ ok: true, prompt: fallbackPrompt, skipped: true });
+  }
+
+  try {
+    const stamp = Date.now();
+    const safeRefs = Array.isArray(referenceImageUrls) ? referenceImageUrls.slice(0, 9) : [];
+    const imageParts = (await Promise.all([
+      imageValueToGeminiPart(canvasImageUrl, `creative-canvas-${stamp}`),
+      ...safeRefs.map((url, index) => imageValueToGeminiPart(url, `creative-ref-${stamp}-${index + 1}`)),
+    ])).filter(Boolean);
+
+    if (!imageParts.length) {
+      return res.status(400).json({ ok: false, error: 'No creative canvas image could be prepared' });
+    }
+
+    const normalizedLevel = String(creativityLevel).toLowerCase() === 'max' ? 'crazy' : String(creativityLevel).toLowerCase();
+    const strategy = normalizedLevel === 'low'
+      ? 'LOW: follow the user closely, use all canvas images directly, add only practical cinematic improvements, and use 1-2 natural references from the same discipline.'
+      : normalizedLevel === 'crazy'
+        ? 'CRAZY: use at least 2 canvas images, combine 3-5 references from different disciplines, include at least one experimental or lesser-known artist, and invent beautiful-but-weird material/composition ideas without chaos.'
+        : 'MEDIUM: use 70-100% of canvas images, combine 2-3 references from different disciplines, add unexpected but harmonious props, textures, lighting, camera language, and design details.';
+
+    const closureByType = {
+      character: 'Render as a single cohesive character portrait where anatomy, clothing, accessories, expression, and atmosphere fuse into one unified design.',
+      prop: 'Render as a single object study where every surface, material, and detail integrates into one unified artifact with history, weight, and purpose.',
+      location: 'Render as a single continuous environment where architecture, atmosphere, lighting, and surface detail merge into one place the viewer could step inside.',
+      'master shot': 'Compose as a single cinematic frame where every character, prop, environment detail, and atmospheric element belongs in one unified moment, as if captured in one exposure of a world that always existed.',
+      poster: 'Design as a finished poster image with iconic silhouette, strong negative space, and typography only if the user requested text.',
+      ad: 'Design as a polished advertising image with a product or subject hero moment, aspirational lighting, and clean space for message only if requested.',
+    };
+    const typeKey = String(creativeType).toLowerCase();
+    const typeClosure = closureByType[typeKey] || closureByType['master shot'];
+
+    const directorPrompt = [
+      'You are Theo, an award-winning creative director, 3D animated feature-film designer, cinematographer, and prompt architect for Aisha Cannes Canvas Creative Mode.',
+      'You will receive image 1 as the current canvas/collage. Optional images 2 onward are extra style or subject references.',
+      'Your task is to write ONE final PixVerse image-generation prompt, not commentary.',
+      '',
+      'Use this compulsory final prompt formula exactly, with section labels:',
+      '[TYPE] + [GENRE FUSION] + [STYLE REFERENCES] + [SCENE/SUBJECT DESCRIPTION] + [CANVAS IMAGE INSTRUCTIONS] + [TECHNICAL CLOSURE]',
+      '',
+      'Creativity mixer rules from the project skill:',
+      '- Always name at least one real artist, director, architect, fashion designer, photographer, studio, or visual creator and describe the TECHNIQUE, not just the name.',
+      '- Include materials, lighting, surface texture, camera language, and production-quality closure.',
+      '- Use canvas images according to the creativity level.',
+      `- Current creativity level: ${normalizedLevel.toUpperCase()}. ${strategy}`,
+      '- Low creativity uses thread matching. Medium can use thread matching or contrast fusion. Crazy can use contrast fusion or cross-pollination.',
+      '- If style references are attached, low matches them directly, medium fuses their strongest elements, crazy treats them as creative catalysts.',
+      '- The final result must be beautiful, coherent, and usable by an image model, never random noise.',
+      '',
+      'Reference vocabulary you may draw from when useful:',
+      '3D animation: Pete Docter emotional staging, Dean DeBlois aerial cinematography, Alberto Mielgo painterly 3D, Spider-Verse print texture, Tonko House watercolor depth.',
+      'Sci-fi/action: Denis Villeneuve monolithic scale, Ralph McQuarrie mythic blocking, Syd Mead reflective futurism, Moebius crystalline desert space, James Cameron bioluminescent ecosystem logic.',
+      'Horror/thriller: Hitchcock suspense geometry, David Lynch uncanny red-curtain logic, Junji Ito ink-spiral dread, Ari Aster daylight horror, Fincher/Villeneuve controlled tension.',
+      'Comedy/drama/music/ad: Wes Anderson symmetry, Edgar Wright kinetic montage, Wong Kar-wai neon atmosphere, Barry Jenkins intimate close-ups, Michel Gondry handmade spectacle, Apple product-light precision.',
+      'Architecture/fashion/art: Gaudi organic architecture, Zaha Hadid fluid futurism, Tadao Ando light/concrete, Iris van Herpen kinetic couture, Klimt gold ornament, Turrell light chambers, Basquiat raw graphic energy.',
+      '',
+      'Canvas analysis requirements:',
+      '- Analyze all visible images on the canvas.',
+      '- Assign what each visible image contributes: character reference, prop reference, location/background, color palette, texture, mood, or abstract inspiration.',
+      '- The final prompt can mention image numbers, e.g. "image 1 canvas reference", but should not over-describe UI or temporary canvas borders.',
+      '- If the user input is vague, make a confident artistic decision matching the selected type and genre.',
+      '- For poster/ad types, include text only if the user asks for text.',
+      '',
+      'Prompt constraints:',
+      '- Return only the final prompt text. No markdown fences. No explanations.',
+      '- Maximum 4900 characters.',
+      '- Keep it image-generator ready, concrete, and cinematic.',
+      `- Selected type: ${creativeType}`,
+      `- Selected genre/fusion: ${genre}`,
+      `- User direction: ${userPrompt || '(none)'}`,
+      `- Mandatory type closure idea: ${typeClosure}`,
+    ].join('\n');
+
+    const geminiModel = String(model || getPrivateEnvValue('GEMINI_MODEL') || 'gemini-2.5-flash');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 90000);
+    const upstream = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{
+          role: 'user',
+          parts: [
+            { text: directorPrompt },
+            ...imageParts,
+          ],
+        }],
+        generationConfig: {
+          temperature: normalizedLevel === 'low' ? 0.46 : normalizedLevel === 'crazy' ? 0.92 : 0.72,
+          topP: normalizedLevel === 'crazy' ? 0.94 : 0.86,
+          maxOutputTokens: 2200,
+        },
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    const text = await upstream.text();
+    let data = {};
+    try {
+      data = JSON.parse(text || '{}');
+    } catch {
+      data = { raw: text };
+    }
+    if (!upstream.ok) {
+      return res.status(upstream.status).json({ ok: false, error: text || 'Gemini creative mixer failed' });
+    }
+
+    const prompt = sanitizePromptForPixverse(
+      extractGeminiText(data)
+        .replace(/```[a-z]*|```/gi, '')
+        .replace(/^final prompt:\s*/i, '')
+        .trim()
+    );
+    if (!prompt) {
+      return res.status(502).json({ ok: false, error: 'Gemini returned an empty creative prompt', raw: data });
+    }
+    res.json({ ok: true, prompt, model: geminiModel });
+  } catch (error) {
+    console.error('[creative-plan] failed:', error);
+    res.status(500).json({ ok: false, error: error.message || 'Creative mixer failed' });
   }
 });
 

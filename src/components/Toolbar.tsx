@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { Move, Wand2, Sun, Settings2, Download, Image as ImageIcon, Loader2, Aperture, Waves, Scissors, Sparkles, Lightbulb, Wrench, Camera, Expand, Combine } from 'lucide-react';
 import { useCanvasStore } from '../store/useCanvasStore';
 import { removeBackground } from '../services/aiBackgroundRemoval';
+import { loadImageElement, saveImageFileToServer } from '../services/fileUpload';
 import { cleanGeneratedLayerState } from '../services/layerState';
 
 export const Toolbar: React.FC = () => {
@@ -52,12 +53,11 @@ export const Toolbar: React.FC = () => {
     addLight(selectedLightTargetId);
   };
 
-  const addFileToCanvas = (file: File, index = 0) => {
+  const addFileToCanvas = async (file: File, index = 0) => {
     if (!file.type.startsWith('image/')) return;
-    const url = URL.createObjectURL(file);
-    const imgObj = new window.Image();
-    imgObj.src = url;
-    imgObj.onload = () => {
+    try {
+      const url = await saveImageFileToServer(file);
+      const imgObj = await loadImageElement(url);
       const fitScale = Math.min(1, 520 / Math.max(imgObj.width, imgObj.height));
       addUploadedAsset({
         id: `upload_${Date.now()}_${index}`,
@@ -81,12 +81,15 @@ export const Toolbar: React.FC = () => {
         filters: {},
         eraserLines: []
       });
-    };
+    } catch (error) {
+      console.error(error);
+      alert(`Could not add ${file.name}: ${error instanceof Error ? error.message : 'upload failed'}`);
+    }
   };
 
   const handleAddImageFiles = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files || []);
-    files.forEach(addFileToCanvas);
+    files.forEach((file, index) => void addFileToCanvas(file, index));
     event.target.value = '';
   };
 

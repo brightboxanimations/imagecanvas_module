@@ -45,7 +45,7 @@ export interface PendingEditPreview {
   url: string;
 }
 
-export type ResultCategory = 'healed' | 'inpainted' | 'extended' | 'camera' | 'stitched';
+export type ResultCategory = 'healed' | 'inpainted' | 'extended' | 'camera' | 'stitched' | 'creative';
 export type ProcessingTool = ResultCategory | 'magic-grab' | 'background' | null;
 
 export interface CanvasAsset {
@@ -96,7 +96,11 @@ export interface CanvasImage {
   pendingResult?: {
     sourceId: string;
     category: ResultCategory;
+    library?: 'result' | 'uploaded';
   };
+  isPromptContainer?: boolean;
+  prompt?: string;
+  promptModels?: string[];
   isSwapping?: boolean;
   processingMode?: ProcessingTool;
   editError?: string;
@@ -120,7 +124,22 @@ export interface CanvasImage {
   };
 }
 
+export interface CanvasPage {
+  id: string;
+  name: string;
+  images: CanvasImage[];
+  backgroundColor: string;
+  backgroundTransparent: boolean;
+  createdAt: number;
+}
+
 interface CanvasState {
+  canvases: CanvasPage[];
+  activeCanvasId: string;
+  canvasRailWidth: number;
+  canvasDragImageId: string | null;
+  canvasHoverId: string | null;
+  showCanvasOverview: boolean;
   images: CanvasImage[];
   uploadedAssets: CanvasAsset[];
   resultAssets: CanvasAsset[];
@@ -174,12 +193,113 @@ interface CanvasState {
   setBackgroundTransparent: (transparent: boolean) => void;
   setEraserSize: (size: number) => void;
   setEraserHardness: (hardness: number) => void;
+  addCanvas: () => void;
+  removeCanvas: (id: string) => void;
+  selectCanvas: (id: string) => void;
+  moveCanvas: (id: string, toIndex: number) => void;
+  setShowCanvasOverview: (show: boolean) => void;
+  setCanvasRailWidth: (width: number) => void;
+  setCanvasDragImageId: (id: string | null) => void;
+  setCanvasHoverId: (id: string | null) => void;
+  moveImageToCanvas: (imageId: string, canvasId: string) => void;
+  moveImageFromCanvasToActive: (canvasId: string, imageId: string) => void;
+  moveImageBetweenCanvases: (fromCanvasId: string, toCanvasId: string, imageId: string) => void;
 }
 
-export const useCanvasStore = create<CanvasState>((set) => ({
+const WORKSPACE_STORAGE_KEY = 'aisha-image-canvas-workspace-v1';
+
+const makeCanvasPage = (index: number, id = `canvas_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`): CanvasPage => ({
+  id,
+  name: `Canvas ${index}`,
   images: [],
-  uploadedAssets: [],
-  resultAssets: [],
+  backgroundColor: '#ffffff',
+  backgroundTransparent: false,
+  createdAt: Date.now(),
+});
+
+const firstCanvas = makeCanvasPage(1, 'canvas_1');
+
+const isPersistentUrl = (url: string) => {
+  if (!url) return false;
+  if (url.startsWith('blob:')) return false;
+  return true;
+};
+
+function prepareCanvasImage(image: CanvasImage): CanvasImage {
+  return {
+    ...image,
+    shadowConfig: image.shadowConfig || { distance: 38, angle: 90, blur: 28, opacity: 0.45, skewX: 0, scaleY: 1 },
+    reflectionConfig: image.reflectionConfig || { offsetY: 8, skewX: 0, opacity: 0.26 },
+    magicMask: image.magicMask || [],
+    inpaintMask: image.inpaintMask || [],
+    cameraAssistMode: image.cameraAssistMode || 'default',
+  };
+}
+
+const prepareCanvasPage = (canvas: CanvasPage): CanvasPage => ({
+  ...canvas,
+  images: (canvas.images || []).filter((image) => isPersistentUrl(image.url)).map(prepareCanvasImage),
+  backgroundColor: canvas.backgroundColor || '#ffffff',
+  backgroundTransparent: Boolean(canvas.backgroundTransparent),
+});
+
+const loadPersistedWorkspace = () => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const canvases = Array.isArray(parsed.canvases)
+      ? parsed.canvases.map(prepareCanvasPage).filter((canvas: CanvasPage) => canvas.id)
+      : [];
+    if (!canvases.length) return null;
+    const activeCanvasId = canvases.some((canvas: CanvasPage) => canvas.id === parsed.activeCanvasId)
+      ? parsed.activeCanvasId
+      : canvases[0].id;
+    return {
+      canvases,
+      activeCanvasId,
+      canvasRailWidth: Number(parsed.canvasRailWidth) || 116,
+      uploadedAssets: Array.isArray(parsed.uploadedAssets)
+        ? parsed.uploadedAssets.filter((asset: CanvasAsset) => isPersistentUrl(asset.url))
+        : [],
+      resultAssets: Array.isArray(parsed.resultAssets)
+        ? parsed.resultAssets.filter((asset: CanvasAsset) => isPersistentUrl(asset.url))
+        : [],
+    };
+  } catch {
+    return null;
+  }
+};
+
+const persistedWorkspace = loadPersistedWorkspace();
+const initialCanvases: CanvasPage[] = persistedWorkspace?.canvases?.length ? persistedWorkspace.canvases : [firstCanvas];
+const initialActiveCanvas = initialCanvases.find((canvas: CanvasPage) => canvas.id === persistedWorkspace?.activeCanvasId) || initialCanvases[0];
+
+const snapshotCanvases = (
+  state: Pick<CanvasState, 'canvases' | 'activeCanvasId' | 'images' | 'backgroundColor' | 'backgroundTransparent'>,
+  overrides: Partial<Pick<CanvasPage, 'images' | 'backgroundColor' | 'backgroundTransparent'>> = {},
+) => {
+  const images = overrides.images ?? state.images;
+  const backgroundColor = overrides.backgroundColor ?? state.backgroundColor;
+  const backgroundTransparent = overrides.backgroundTransparent ?? state.backgroundTransparent;
+  return state.canvases.map((canvas) => (
+    canvas.id === state.activeCanvasId
+      ? { ...canvas, images, backgroundColor, backgroundTransparent }
+      : canvas
+  ));
+};
+
+export const useCanvasStore = create<CanvasState>((set) => ({
+  canvases: initialCanvases,
+  activeCanvasId: initialActiveCanvas.id,
+  canvasRailWidth: persistedWorkspace?.canvasRailWidth || 116,
+  canvasDragImageId: null,
+  canvasHoverId: null,
+  showCanvasOverview: false,
+  images: initialActiveCanvas.images,
+  uploadedAssets: persistedWorkspace?.uploadedAssets || [],
+  resultAssets: persistedWorkspace?.resultAssets || [],
   selectedId: null,
   selectedIds: [],
   activeTool: 'select',
@@ -196,20 +316,21 @@ export const useCanvasStore = create<CanvasState>((set) => ({
   eraserSize: 40,
   eraserHardness: 0,
 
-  setImages: (images) => set({ images }),
-  
-  addImage: (image) => set((state) => ({ 
-    images: [...state.images, {
-      ...image,
-      shadowConfig: { distance: 38, angle: 90, blur: 28, opacity: 0.45, skewX: 0, scaleY: 1 },
-      reflectionConfig: { offsetY: 8, skewX: 0, opacity: 0.26 },
-      magicMask: [],
-      inpaintMask: [],
-      cameraAssistMode: image.cameraAssistMode || 'default',
-    }],
-    selectedId: image.id,
-    selectedIds: [image.id],
+  setImages: (images) => set((state) => ({
+    images,
+    canvases: snapshotCanvases(state, { images }),
   })),
+  
+  addImage: (image) => set((state) => {
+    const nextImage = prepareCanvasImage(image);
+    const nextImages = [...state.images, nextImage];
+    return {
+      images: nextImages,
+      canvases: snapshotCanvases(state, { images: nextImages }),
+      selectedId: image.id,
+      selectedIds: [image.id],
+    };
+  }),
 
   addUploadedAsset: (asset) => set((state) => ({
     uploadedAssets: state.uploadedAssets.some((item) => item.url === asset.url)
@@ -247,17 +368,20 @@ export const useCanvasStore = create<CanvasState>((set) => ({
     const shouldApplyToGroup = Boolean(
       target?.groupId && groupEffectKeys.some((key) => Object.prototype.hasOwnProperty.call(updates, key)),
     );
-    return {
-      images: state.images.map((img) => (
+    const nextImages = state.images.map((img) => (
         img.id === id || (shouldApplyToGroup && img.groupId === target?.groupId)
           ? { ...img, ...updates }
           : img
-      )),
+      ));
+    return {
+      images: nextImages,
+      canvases: snapshotCanvases(state, { images: nextImages }),
     };
   }),
   
   removeImage: (id) => set((state) => ({
     images: state.images.filter((img) => img.id !== id),
+    canvases: snapshotCanvases(state, { images: state.images.filter((img) => img.id !== id) }),
     selectedId: state.selectedId === id ? null : state.selectedId,
     selectedIds: state.selectedIds.filter(selected => selected !== id),
   })),
@@ -288,7 +412,13 @@ export const useCanvasStore = create<CanvasState>((set) => ({
       shadowConfig: { ...(source.shadowConfig || { distance: 38, angle: 90, blur: 28, opacity: 0.45, skewX: 0, scaleY: 1 }) },
       reflectionConfig: { ...(source.reflectionConfig || { offsetY: 8, skewX: 0, opacity: 0.26 }) },
     };
-    return { images: [...state.images, duplicate], selectedId: duplicate.id, selectedIds: [duplicate.id] };
+    const nextImages = [...state.images, duplicate];
+    return {
+      images: nextImages,
+      canvases: snapshotCanvases(state, { images: nextImages }),
+      selectedId: duplicate.id,
+      selectedIds: [duplicate.id],
+    };
   }),
 
   moveImageLayer: (id, toIndex) => set((state) => {
@@ -297,7 +427,7 @@ export const useCanvasStore = create<CanvasState>((set) => ({
     const next = [...state.images];
     const [moved] = next.splice(fromIndex, 1);
     next.splice(Math.max(0, Math.min(toIndex, next.length)), 0, moved);
-    return { images: next };
+    return { images: next, canvases: snapshotCanvases(state, { images: next }) };
   }),
   
   setSelectedId: (id) => set({ selectedId: id, selectedIds: id ? [id] : [] }),
@@ -316,8 +446,10 @@ export const useCanvasStore = create<CanvasState>((set) => ({
     const ids = state.selectedIds.length > 1 ? state.selectedIds : state.selectedId ? [state.selectedId] : [];
     if (ids.length < 2) return state;
     const groupId = `group_${Date.now()}`;
+    const nextImages = state.images.map((img) => ids.includes(img.id) ? { ...img, groupId } : img);
     return {
-      images: state.images.map((img) => ids.includes(img.id) ? { ...img, groupId } : img),
+      images: nextImages,
+      canvases: snapshotCanvases(state, { images: nextImages }),
       lights: state.lights.map((light) => ids.includes(String(light.targetId)) ? { ...light, targetId: groupId } : light),
       selectedId: ids[0],
       selectedIds: ids,
@@ -327,12 +459,14 @@ export const useCanvasStore = create<CanvasState>((set) => ({
     const selected = state.selectedId ? state.images.find((img) => img.id === state.selectedId) : null;
     const targetGroupId = selected?.groupId;
     const ids = state.selectedIds;
+    const nextImages = state.images.map((img) => (
+      (targetGroupId && img.groupId === targetGroupId) || ids.includes(img.id)
+        ? { ...img, groupId: undefined }
+        : img
+    ));
     return {
-      images: state.images.map((img) => (
-        (targetGroupId && img.groupId === targetGroupId) || ids.includes(img.id)
-          ? { ...img, groupId: undefined }
-          : img
-      )),
+      images: nextImages,
+      canvases: snapshotCanvases(state, { images: nextImages }),
       lights: state.lights.map((light) => (
         targetGroupId && light.targetId === targetGroupId
           ? { ...light, targetId: state.selectedId || ids[0] }
@@ -442,8 +576,182 @@ export const useCanvasStore = create<CanvasState>((set) => ({
     };
   }),
   toggleLightGizmo: () => set((state) => ({ showLightGizmo: !state.showLightGizmo })),
-  setBackgroundColor: (color) => set({ backgroundColor: color, backgroundTransparent: false }),
-  setBackgroundTransparent: (transparent) => set({ backgroundTransparent: transparent }),
+  setBackgroundColor: (color) => set((state) => ({
+    backgroundColor: color,
+    backgroundTransparent: false,
+    canvases: snapshotCanvases(state, { backgroundColor: color, backgroundTransparent: false }),
+  })),
+  setBackgroundTransparent: (transparent) => set((state) => ({
+    backgroundTransparent: transparent,
+    canvases: snapshotCanvases(state, { backgroundTransparent: transparent }),
+  })),
   setEraserSize: (size) => set({ eraserSize: size }),
   setEraserHardness: (hardness) => set({ eraserHardness: hardness }),
+  addCanvas: () => set((state) => {
+    const canvases = snapshotCanvases(state);
+    if (canvases.length >= 50) return { canvases };
+    const nextCanvas = makeCanvasPage(canvases.length + 1);
+    return {
+      canvases: [...canvases, nextCanvas],
+      activeCanvasId: nextCanvas.id,
+      images: nextCanvas.images,
+      backgroundColor: nextCanvas.backgroundColor,
+      backgroundTransparent: nextCanvas.backgroundTransparent,
+      selectedId: null,
+      selectedIds: [],
+      activeTool: 'select',
+      showLightGizmo: false,
+    };
+  }),
+  removeCanvas: (id) => set((state) => {
+    const canvases = snapshotCanvases(state);
+    if (canvases.length <= 1) return { canvases };
+    const removeIndex = canvases.findIndex((canvas) => canvas.id === id);
+    if (removeIndex < 0) return { canvases };
+    const nextCanvases = canvases.filter((canvas) => canvas.id !== id);
+    if (state.activeCanvasId !== id) return { canvases: nextCanvases };
+    const nextActive = nextCanvases[Math.max(0, removeIndex - 1)] || nextCanvases[0];
+    return {
+      canvases: nextCanvases,
+      activeCanvasId: nextActive.id,
+      images: nextActive.images,
+      backgroundColor: nextActive.backgroundColor,
+      backgroundTransparent: nextActive.backgroundTransparent,
+      selectedId: null,
+      selectedIds: [],
+      activeTool: 'select',
+      showLightGizmo: false,
+    };
+  }),
+  selectCanvas: (id) => set((state) => {
+    const canvases = snapshotCanvases(state);
+    const nextCanvas = canvases.find((canvas) => canvas.id === id);
+    if (!nextCanvas) return { canvases };
+    if (nextCanvas.id === state.activeCanvasId) return { canvases };
+    return {
+      canvases,
+      activeCanvasId: nextCanvas.id,
+      images: nextCanvas.images,
+      backgroundColor: nextCanvas.backgroundColor,
+      backgroundTransparent: nextCanvas.backgroundTransparent,
+      selectedId: null,
+      selectedIds: [],
+      activeTool: 'select',
+      showLightGizmo: false,
+    };
+  }),
+  moveCanvas: (id, toIndex) => set((state) => {
+    const canvases = snapshotCanvases(state);
+    const fromIndex = canvases.findIndex((canvas) => canvas.id === id);
+    if (fromIndex < 0) return { canvases };
+    const nextCanvases = [...canvases];
+    const [moved] = nextCanvases.splice(fromIndex, 1);
+    nextCanvases.splice(Math.max(0, Math.min(toIndex, nextCanvases.length)), 0, moved);
+    return { canvases: nextCanvases };
+  }),
+  setShowCanvasOverview: (show) => set({ showCanvasOverview: show }),
+  setCanvasRailWidth: (width) => set({ canvasRailWidth: Math.max(88, Math.min(300, width)) }),
+  setCanvasDragImageId: (id) => set({ canvasDragImageId: id }),
+  setCanvasHoverId: (id) => set({ canvasHoverId: id }),
+  moveImageToCanvas: (imageId, canvasId) => set((state) => {
+    if (canvasId === state.activeCanvasId) return state;
+    const image = state.images.find((item) => item.id === imageId);
+    if (!image) return state;
+    const nextActiveImages = state.images.filter((item) => item.id !== imageId);
+    const nextCanvases = state.canvases.map((canvas) => {
+      if (canvas.id === state.activeCanvasId) {
+        return {
+          ...canvas,
+          images: nextActiveImages,
+          backgroundColor: state.backgroundColor,
+          backgroundTransparent: state.backgroundTransparent,
+        };
+      }
+      if (canvas.id === canvasId) return { ...canvas, images: [...canvas.images, image] };
+      return canvas;
+    });
+    return {
+      images: nextActiveImages,
+      canvases: nextCanvases,
+      selectedId: state.selectedId === imageId ? null : state.selectedId,
+      selectedIds: state.selectedIds.filter((selected) => selected !== imageId),
+      canvasDragImageId: null,
+      canvasHoverId: null,
+    };
+  }),
+  moveImageFromCanvasToActive: (canvasId, imageId) => set((state) => {
+    if (canvasId === state.activeCanvasId) return state;
+    const sourceCanvas = state.canvases.find((canvas) => canvas.id === canvasId);
+    const image = sourceCanvas?.images.find((item) => item.id === imageId);
+    if (!sourceCanvas || !image) return state;
+    const nextImages = [...state.images, image];
+    const nextCanvases = state.canvases.map((canvas) => {
+      if (canvas.id === state.activeCanvasId) {
+        return {
+          ...canvas,
+          images: nextImages,
+          backgroundColor: state.backgroundColor,
+          backgroundTransparent: state.backgroundTransparent,
+        };
+      }
+      if (canvas.id === canvasId) {
+        return { ...canvas, images: canvas.images.filter((item) => item.id !== imageId) };
+      }
+      return canvas;
+    });
+    return {
+      images: nextImages,
+      canvases: nextCanvases,
+      selectedId: image.id,
+      selectedIds: [image.id],
+      activeTool: 'select',
+    };
+  }),
+  moveImageBetweenCanvases: (fromCanvasId, toCanvasId, imageId) => set((state) => {
+    if (fromCanvasId === toCanvasId) return state;
+    const canvases = snapshotCanvases(state);
+    const sourceCanvas = canvases.find((canvas) => canvas.id === fromCanvasId);
+    const moved = sourceCanvas?.images.find((item) => item.id === imageId);
+    if (!sourceCanvas || !moved) return { canvases };
+    const nextCanvases = canvases.map((canvas) => {
+      if (canvas.id === fromCanvasId) return { ...canvas, images: canvas.images.filter((item) => item.id !== imageId) };
+      if (canvas.id === toCanvasId) return { ...canvas, images: [...canvas.images, moved] };
+      return canvas;
+    });
+    const activeCanvas = nextCanvases.find((canvas) => canvas.id === state.activeCanvasId);
+    return {
+      canvases: nextCanvases,
+      images: activeCanvas?.images || state.images,
+      selectedId: state.selectedId === imageId ? null : state.selectedId,
+      selectedIds: state.selectedIds.filter((selected) => selected !== imageId),
+      canvasDragImageId: null,
+      canvasHoverId: null,
+    };
+  }),
 }));
+
+if (typeof window !== 'undefined') {
+  let persistTimer = 0;
+  useCanvasStore.subscribe((state) => {
+    window.clearTimeout(persistTimer);
+    persistTimer = window.setTimeout(() => {
+      const canvases = snapshotCanvases(state).map((canvas) => ({
+        ...canvas,
+        images: canvas.images.filter((image) => isPersistentUrl(image.url)),
+      }));
+      const payload = {
+        version: 1,
+        canvases,
+        activeCanvasId: state.activeCanvasId,
+        canvasRailWidth: state.canvasRailWidth,
+        uploadedAssets: state.uploadedAssets.filter((asset) => isPersistentUrl(asset.url)),
+        resultAssets: state.resultAssets.filter((asset) => isPersistentUrl(asset.url)),
+      };
+      try {
+        window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
+      } catch (error) {
+        console.warn('Canvas workspace persistence skipped:', error);
+      }
+    }, 220);
+  });
+}

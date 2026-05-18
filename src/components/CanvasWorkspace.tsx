@@ -1,8 +1,9 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { Stage, Layer, Image as KonvaImage, Transformer, Group, Line, Circle, Rect, Text } from 'react-konva';
-import { Combine } from 'lucide-react';
+import { Combine, Sparkles } from 'lucide-react';
 import { useCanvasStore, CanvasImage, CameraGuide } from '../store/useCanvasStore';
 import { INPAINT_BLUE, previewMagicGrabSelection } from '../services/magicGrab';
+import { loadImageElement, saveImageFileToServer } from '../services/fileUpload';
 import { cleanGeneratedLayerState } from '../services/layerState';
 
 const hexToRgb = (hex: string) => {
@@ -24,6 +25,17 @@ const makeDefaultCameraGuide = (image: Pick<CanvasImage, 'width' | 'height'>): C
   zoom: 0,
   height: 'eye',
 });
+
+const creativeShapes = Array.from({ length: 24 }, (_, index) => ({
+  id: index,
+  left: 7 + ((index * 37) % 86),
+  top: 8 + ((index * 29) % 78),
+  size: 10 + ((index * 11) % 32),
+  delay: `${(index % 8) * -0.42}s`,
+  duration: `${5.4 + (index % 6) * 0.58}s`,
+  hue: (index * 47) % 360,
+  shape: index % 3,
+}));
 
 const clampGuidePoint = (image: Pick<CanvasImage, 'width' | 'height'>, x: number, y: number) => ({
   x: Math.max(0, Math.min(image.width, x)),
@@ -231,9 +243,14 @@ const URLImage = ({ image }: { image: CanvasImage }) => {
     duplicateImage,
     removeImage,
     addResultAsset,
+    addUploadedAsset,
     activeTool,
     updateImage,
     lights,
+    canvasHoverId,
+    setCanvasDragImageId,
+    setCanvasHoverId,
+    moveImageToCanvas,
   } = useCanvasStore();
   const [isHovered, setIsHovered] = useState(false);
   const [workingTick, setWorkingTick] = useState(0);
@@ -538,7 +555,7 @@ const URLImage = ({ image }: { image: CanvasImage }) => {
 
   const storePendingResult = () => {
     if (!image.pendingResult) return;
-    addResultAsset({
+    const asset = {
       id: `result_${Date.now()}_${image.pendingResult.category}`,
       name: image.name || 'PixVerse result',
       url: image.url,
@@ -546,7 +563,12 @@ const URLImage = ({ image }: { image: CanvasImage }) => {
       height: image.height,
       category: image.pendingResult.category,
       createdAt: Date.now(),
-    });
+    };
+    if (image.pendingResult.library === 'uploaded') {
+      addUploadedAsset({ ...asset, category: undefined });
+    } else {
+      addResultAsset(asset);
+    }
   };
 
   const acceptPendingResult = (replaceSource = false) => {
@@ -609,6 +631,7 @@ const URLImage = ({ image }: { image: CanvasImage }) => {
   );
 
   const beginDrag = (event: any) => {
+    setCanvasDragImageId(image.id);
     if (!image.groupId) return;
     const grouped = images.filter(item => item.groupId === image.groupId);
     groupDragRef.current = {
@@ -616,6 +639,20 @@ const URLImage = ({ image }: { image: CanvasImage }) => {
       pointerY: event.target.y(),
       positions: Object.fromEntries(grouped.map(item => [item.id, { x: item.x, y: item.y }])),
     };
+  };
+
+  const finishDrag = (event: any) => {
+    updateGroupedDrag(event, true);
+    const pointerCanvasId = typeof document !== 'undefined' && event.evt
+      ? document
+        .elementsFromPoint(event.evt.clientX, event.evt.clientY)
+        .map((element) => (element as HTMLElement).dataset?.canvasId)
+        .find(Boolean)
+      : null;
+    const targetCanvasId = pointerCanvasId || canvasHoverId;
+    if (targetCanvasId) moveImageToCanvas(image.id, targetCanvasId);
+    setCanvasDragImageId(null);
+    setCanvasHoverId(null);
   };
 
   const updateGroupedDrag = (event: any, final = false) => {
@@ -680,7 +717,7 @@ const URLImage = ({ image }: { image: CanvasImage }) => {
       }}
       onDragStart={beginDrag}
       onDragMove={(e) => updateGroupedDrag(e)}
-      onDragEnd={(e) => updateGroupedDrag(e, true)}
+      onDragEnd={finishDrag}
       onTransformEnd={(e) => {
         const node = e.target;
         const scaleX = node.scaleX();
@@ -712,6 +749,66 @@ const URLImage = ({ image }: { image: CanvasImage }) => {
         scaleX={image.flipX ? -1 : 1}
         scaleY={image.flipY ? -1 : 1}
       />
+
+      {image.isPromptContainer && !image.pendingResult && !image.isSwapping && (
+        <Group
+          onMouseDown={(event) => {
+            event.cancelBubble = true;
+          }}
+          onClick={(event) => {
+            setSelectedId(image.id);
+            window.dispatchEvent(new CustomEvent('aisha-open-generator-panel', { detail: { imageId: image.id } }));
+            event.cancelBubble = true;
+          }}
+          onTap={(event) => {
+            setSelectedId(image.id);
+            window.dispatchEvent(new CustomEvent('aisha-open-generator-panel', { detail: { imageId: image.id } }));
+            event.cancelBubble = true;
+          }}
+        >
+          <Rect
+            width={image.width}
+            height={image.height}
+            cornerRadius={18}
+            stroke="rgba(248, 217, 120, 0.72)"
+            strokeWidth={2}
+            dash={[14, 9]}
+            fill="rgba(10, 14, 24, 0.08)"
+          />
+          <Circle
+            x={image.width / 2}
+            y={image.height / 2 - 22}
+            radius={25}
+            fill="rgba(10, 18, 32, 0.70)"
+            stroke="#f8d978"
+            strokeWidth={1.6}
+            shadowColor="#f8d978"
+            shadowBlur={14}
+          />
+          <Text
+            text="+"
+            x={image.width / 2 - 9}
+            y={image.height / 2 - 39}
+            width={18}
+            height={30}
+            align="center"
+            fill="#fff3bc"
+            fontSize={28}
+            fontStyle="bold"
+            listening={false}
+          />
+          <Text
+            text={image.prompt ? 'Click to edit prompt' : 'Click to write prompt'}
+            x={0}
+            y={image.height / 2 + 18}
+            width={image.width}
+            align="center"
+            fill="rgba(255, 247, 224, 0.72)"
+            fontSize={16}
+            listening={false}
+          />
+        </Group>
+      )}
 
       {(image.isHealing || image.isSwapping) && (
         <Group listening={false}>
@@ -1057,7 +1154,7 @@ const CameraGuideOverlay: React.FC<{
 };
 
 export const CanvasWorkspace: React.FC = () => {
-  const { images, setImages, selectedId, selectedIds, setSelectedId, setSelectedIds, groupSelectedImages, activeTool, setActiveTool, magicGrabMode, updateImage, moveImageLayer, lights, selectedLightId, showLightGizmo, setShowLightGizmo, updateLight, selectLight, addImage, addUploadedAsset, removeImage, removeLight, eraserSize, eraserHardness, backgroundColor, backgroundTransparent } = useCanvasStore();
+  const { images, setImages, selectedId, selectedIds, setSelectedId, setSelectedIds, groupSelectedImages, activeTool, setActiveTool, magicGrabMode, updateImage, moveImageLayer, lights, selectedLightId, showLightGizmo, setShowLightGizmo, updateLight, selectLight, addImage, addUploadedAsset, removeImage, removeLight, eraserSize, eraserHardness, backgroundColor, backgroundTransparent, isProcessing, processingTool, moveImageFromCanvasToActive } = useCanvasStore();
   const shellRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<any>(null);
   const transformerRef = useRef<any>(null);
@@ -1232,6 +1329,24 @@ export const CanvasWorkspace: React.FC = () => {
     };
     window.addEventListener('aisha-export-canvas', handleExport);
     return () => window.removeEventListener('aisha-export-canvas', handleExport);
+  }, []);
+
+  useEffect(() => {
+    const handleCanvasReference = (event: Event) => {
+      const detail = (event as CustomEvent<{ resolve?: (dataUrl: string) => void; reject?: (message: string) => void }>).detail;
+      const stage = stageRef.current;
+      if (!stage || !detail?.resolve) {
+        detail?.reject?.('Canvas is not ready yet.');
+        return;
+      }
+      try {
+        detail.resolve(stage.toDataURL({ pixelRatio: 1.5, mimeType: 'image/png' }));
+      } catch (error) {
+        detail.reject?.(error instanceof Error ? error.message : 'Could not capture canvas.');
+      }
+    };
+    window.addEventListener('aisha-request-canvas-reference', handleCanvasReference);
+    return () => window.removeEventListener('aisha-request-canvas-reference', handleCanvasReference);
   }, []);
 
   const getSelectedRelativePointer = (stage: any) => {
@@ -1561,13 +1676,31 @@ export const CanvasWorkspace: React.FC = () => {
     drawingTargetIdRef.current = null;
   };
 
-  const addDroppedImage = (file: File, index = 0) => {
+  const getDropPoint = (event: React.DragEvent<HTMLDivElement>) => {
+    const stage = stageRef.current;
+    const container = stage?.container?.();
+    if (!container) return null;
+    const rect = container.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(canvasWidth, (event.clientX - rect.left) / stageDisplayScale)),
+      y: Math.max(0, Math.min(canvasHeight, (event.clientY - rect.top) / stageDisplayScale)),
+    };
+  };
+
+  const addDroppedImage = async (file: File, index = 0, dropPoint?: { x: number; y: number } | null) => {
     if (!file.type.startsWith('image/')) return;
-    const url = URL.createObjectURL(file);
-    const imgObj = new window.Image();
-    imgObj.src = url;
-    imgObj.onload = () => {
+    try {
+      const url = await saveImageFileToServer(file);
+      const imgObj = await loadImageElement(url);
       const fitScale = Math.min(1, 520 / Math.max(imgObj.width, imgObj.height));
+      const layerWidth = imgObj.width * fitScale;
+      const layerHeight = imgObj.height * fitScale;
+      const x = dropPoint
+        ? Math.max(0, Math.min(canvasWidth - layerWidth, dropPoint.x - layerWidth / 2 + index * 32))
+        : canvasWidth / 2 - layerWidth / 2 + index * 32;
+      const y = dropPoint
+        ? Math.max(0, Math.min(canvasHeight - layerHeight, dropPoint.y - layerHeight / 2 + index * 32))
+        : canvasHeight / 2 - layerHeight / 2 + index * 32;
       addUploadedAsset({
         id: `upload_${Date.now()}_${index}`,
         name: file.name,
@@ -1581,27 +1714,43 @@ export const CanvasWorkspace: React.FC = () => {
         name: file.name,
         url,
         originalUrl: url,
-        x: canvasWidth / 2 - (imgObj.width * fitScale) / 2 + index * 32,
-        y: canvasHeight / 2 - (imgObj.height * fitScale) / 2 + index * 32,
-        width: imgObj.width * fitScale,
-        height: imgObj.height * fitScale,
+        x,
+        y,
+        width: layerWidth,
+        height: layerHeight,
         rotation: 0,
         isBackground: false,
         filters: {},
         eraserLines: []
       });
-    };
+    } catch (error) {
+      console.error(error);
+      alert(`Could not add ${file.name}: ${error instanceof Error ? error.message : 'upload failed'}`);
+    }
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    e.stopPropagation();
+    const canvasImageTransfer = e.dataTransfer.getData('application/x-canvas-image');
+    if (canvasImageTransfer) {
+      try {
+        const { canvasId, imageId } = JSON.parse(canvasImageTransfer);
+        if (canvasId && imageId) moveImageFromCanvasToActive(canvasId, imageId);
+      } catch {
+        // Ignore malformed drag payloads from outside the canvas rail.
+      }
+      return;
+    }
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      Array.from(e.dataTransfer.files).forEach(addDroppedImage);
+      const dropPoint = getDropPoint(e);
+      Array.from(e.dataTransfer.files).forEach((file, index) => void addDroppedImage(file, index, dropPoint));
     }
   };
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
   };
 
   const handleWheelZoom = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -1751,7 +1900,7 @@ export const CanvasWorkspace: React.FC = () => {
   return (
     <div
       ref={shellRef}
-      className={`canvas-workspace-shell ${isViewportPanning ? 'is-panning' : ''} ${isGroupMarqueeMode ? 'group-marquee-mode' : ''}`}
+      className={`canvas-workspace-shell ${isViewportPanning ? 'is-panning' : ''} ${isGroupMarqueeMode ? 'group-marquee-mode' : ''} ${isProcessing && processingTool === 'creative' ? 'is-creative-rendering' : ''}`}
       onMouseUp={() => {
         viewportPanRef.current = null;
         setIsViewportPanning(false);
@@ -1772,6 +1921,8 @@ export const CanvasWorkspace: React.FC = () => {
           y: viewportPanRef.current.offsetY + event.nativeEvent.clientY - viewportPanRef.current.clientY,
         }));
       }}
+      onDrop={handleDrop}
+      onDragOver={handleDragOver}
     >
       <div className="canvas-zoom-control glass-panel" onWheel={(e) => e.stopPropagation()}>
         <button
@@ -1784,6 +1935,17 @@ export const CanvasWorkspace: React.FC = () => {
           title="Group select mode (Cmd+G)"
         >
           <Combine size={15} />
+        </button>
+        <button
+          type="button"
+          className={`zoom-creative-button ${activeTool === 'creative' ? 'active' : ''}`}
+          onClick={() => {
+            setActiveTool(activeTool === 'creative' ? 'select' : 'creative');
+            setIsGroupMarqueeMode(false);
+          }}
+          title="Creative mixer"
+        >
+          <Sparkles size={15} />
         </button>
         <button type="button" className="zoom-step" onClick={() => setViewportZoom(viewportZoom / 1.18)} title="Zoom out">-</button>
         <input
@@ -2134,6 +2296,30 @@ export const CanvasWorkspace: React.FC = () => {
           )}
         </Layer>
       </Stage>
+
+      {isProcessing && processingTool === 'creative' && (
+        <div className="creative-render-overlay" aria-hidden="true">
+          <div className="creative-render-orbit">
+            <Sparkles size={28} />
+            <span>CREATING</span>
+          </div>
+          {creativeShapes.map((shape) => (
+            <i
+              key={shape.id}
+              className={`creative-shape shape-${shape.shape}`}
+              style={{
+                left: `${shape.left}%`,
+                top: `${shape.top}%`,
+                width: `${shape.size}px`,
+                height: `${shape.size}px`,
+                animationDelay: shape.delay,
+                animationDuration: shape.duration,
+                '--shape-hue': shape.hue,
+              } as React.CSSProperties}
+            />
+          ))}
+        </div>
+      )}
 
       {/* Custom Tool Cursor */}
       {(activeTool === 'erase' || activeTool === 'magic-grab' || activeTool === 'restore' || activeTool === 'inpaint') && (

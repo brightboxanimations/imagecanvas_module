@@ -9,8 +9,10 @@ import {
   FlipHorizontal,
   FlipVertical,
   GripVertical,
+  Grid2X2,
   Image as ImageIcon,
   Layers,
+  SquarePlus,
   Trash2,
   Ungroup,
   Wand2,
@@ -28,7 +30,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { CanvasAsset, CanvasImage, ResultCategory, useCanvasStore } from '../store/useCanvasStore';
+import { CanvasAsset, CanvasImage, EditReference, ResultCategory, useCanvasStore } from '../store/useCanvasStore';
 import { createMarkedGuideFromSelection, magicGrabFromSelection } from '../services/magicGrab';
 import { createForegroundMask } from '../services/aiBackgroundRemoval';
 import { requestAiBackgroundHeal } from '../services/aiHeal';
@@ -43,11 +45,55 @@ import {
   readReferenceFiles,
   requestAiEditImage,
   requestCameraAgentPlan,
+  requestCreativeMixerPlan,
   unionBounds,
 } from '../services/aiEdit';
 import { cleanGeneratedLayerState } from '../services/layerState';
+import { loadImageElement, saveDataUrlToServer } from '../services/fileUpload';
 
 type Panel = 'background' | 'generator' | 'layers' | 'adjust' | 'uploads' | 'results' | null;
+
+const PROMPT_CONTAINER_URL = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(`
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+  <rect width="1600" height="900" rx="44" fill="rgba(12,16,26,0.06)"/>
+</svg>
+`)}`;
+
+const generatorModelOptions = [
+  { id: 'gemini-3.1-flash', label: 'Nano Banana 2', detail: '4K' },
+  { id: 'gemini-3.0', label: 'Nano Banana Pro', detail: '2K' },
+  { id: 'gpt-image-2.0', label: 'GPT-2', detail: '2K medium' },
+];
+
+const creativeLevels = [
+  { id: 'low', label: 'Low', title: 'Logical polish', icon: <CircleDot size={14} /> },
+  { id: 'medium', label: 'Medium', title: 'Creative fusion', icon: <Sparkles size={14} /> },
+  { id: 'max', label: 'Max', title: 'Beautiful wild experiment', icon: <Wand2 size={14} /> },
+] as const;
+
+const creativeTypes = [
+  { id: 'master shot', label: 'Master', icon: <Camera size={14} /> },
+  { id: 'character', label: 'Character', icon: <CircleDot size={14} /> },
+  { id: 'prop', label: 'Prop', icon: <BoxIcon /> },
+  { id: 'location', label: 'Location', icon: <ImageIcon size={14} /> },
+  { id: 'art', label: 'Art', icon: <Sparkles size={14} /> },
+  { id: 'poster', label: 'Poster', icon: <Grid2X2 size={14} /> },
+  { id: 'ad', label: 'Ad', icon: <Wand2 size={14} /> },
+  { id: 'photo', label: 'Photo', icon: <Aperture size={14} /> },
+];
+
+const creativeGenres = [
+  { id: '3D animation', label: '3D', icon: <Sparkles size={14} /> },
+  { id: '2D animation', label: '2D', icon: <Grid2X2 size={14} /> },
+  { id: 'sci-fi', label: 'Sci-fi', icon: <Aperture size={14} /> },
+  { id: 'thriller', label: 'Thriller', icon: <Camera size={14} /> },
+  { id: 'action', label: 'Action', icon: <Wrench size={14} /> },
+  { id: 'horror', label: 'Horror', icon: <Wand2 size={14} /> },
+  { id: 'comedy', label: 'Comedy', icon: <Sparkles size={14} /> },
+  { id: 'drama', label: 'Drama', icon: <CircleDot size={14} /> },
+  { id: 'fantasy adventure', label: 'Fantasy', icon: <SunMedium size={14} /> },
+  { id: 'music clip', label: 'Clip', icon: <Mic size={14} /> },
+];
 
 type SliderControl = {
   key: string;
@@ -73,6 +119,7 @@ export const CanvasHUD: React.FC = () => {
     removeImage,
     updateImage,
     addImage,
+    addUploadedAsset,
     removeUploadedAsset,
     removeResultAsset,
     duplicateImage,
@@ -101,7 +148,14 @@ export const CanvasHUD: React.FC = () => {
   } = useCanvasStore();
   const [panel, setPanel] = useState<Panel>(null);
   const [prompt, setPrompt] = useState('');
-  const [model, setModel] = useState('nano-banana-pro-2k');
+  const [selectedGeneratorModels, setSelectedGeneratorModels] = useState<string[]>(['gemini-3.1-flash']);
+  const [generatorRefs, setGeneratorRefs] = useState<EditReference[]>([]);
+  const [creativePrompt, setCreativePrompt] = useState('');
+  const [creativeValue, setCreativeValue] = useState(50);
+  const [creativeType, setCreativeType] = useState('master shot');
+  const [creativeGenre, setCreativeGenre] = useState('3D animation');
+  const [creativeRefs, setCreativeRefs] = useState<EditReference[]>([]);
+  const [selectedCreativeModels, setSelectedCreativeModels] = useState<string[]>(['gemini-3.1-flash']);
   const [isWorking, setIsWorking] = useState(false);
   const [resultTab, setResultTab] = useState<ResultCategory>('healed');
   const selectedImage = images.find(image => image.id === selectedId);
@@ -115,6 +169,7 @@ export const CanvasHUD: React.FC = () => {
     : lights;
   const selectedLight = targetLights.find(light => light.id === selectedLightId) || targetLights[0] || lights.find(light => light.id === selectedLightId) || lights[0];
   const defaultShadow = { distance: 38, angle: 90, blur: 28, opacity: 0.45, skewX: 0, scaleY: 1 };
+  const creativeLevel = creativeValue < 34 ? 'low' : creativeValue < 67 ? 'medium' : 'max';
 
   const togglePanel = (next: Panel) => setPanel(panel === next ? null : next);
 
@@ -123,6 +178,24 @@ export const CanvasHUD: React.FC = () => {
     window.addEventListener('aisha-open-adjust-panel', openAdjust);
     return () => window.removeEventListener('aisha-open-adjust-panel', openAdjust);
   }, []);
+
+  useEffect(() => {
+    const openGenerator = (event: Event) => {
+      const detail = (event as CustomEvent<{ imageId?: string }>).detail;
+      if (detail?.imageId) {
+        const target = images.find(image => image.id === detail.imageId);
+        if (target) {
+          setSelectedId(target.id);
+          setPrompt(target.prompt || '');
+          setSelectedGeneratorModels(target.promptModels?.length ? target.promptModels : ['gemini-3.1-flash']);
+          setGeneratorRefs([]);
+        }
+      }
+      setPanel('generator');
+    };
+    window.addEventListener('aisha-open-generator-panel', openGenerator);
+    return () => window.removeEventListener('aisha-open-generator-panel', openGenerator);
+  }, [images, setSelectedId]);
 
   useEffect(() => {
     if (!panel) return;
@@ -173,6 +246,7 @@ export const CanvasHUD: React.FC = () => {
     extended: { label: 'Extend', color: '#f59e0b', icon: <Plus size={14} /> },
     camera: { label: 'Camera', color: '#ec4899', icon: <Camera size={14} /> },
     stitched: { label: 'Stitched', color: '#34d399', icon: <Combine size={14} /> },
+    creative: { label: 'Creative', color: '#f472b6', icon: <Sparkles size={14} /> },
   };
 
   const addAssetToCanvas = (asset: CanvasAsset) => {
@@ -200,22 +274,24 @@ export const CanvasHUD: React.FC = () => {
     url: string,
     category: ResultCategory,
     name = `${resultTabMeta[category].label} result`,
+    library: 'result' | 'uploaded' = 'result',
+    offsetIndex = 0,
   ) => {
     addImage({
       ...cleanGeneratedLayerState(),
-      id: `img_${Date.now()}_${category}`,
+      id: `img_${Date.now()}_${category}_${offsetIndex}`,
       name,
       url,
       originalUrl: url,
-      x: sourceImage.x,
-      y: sourceImage.y,
+      x: sourceImage.x + offsetIndex * 24,
+      y: sourceImage.y + offsetIndex * 18,
       width: sourceImage.width,
       height: sourceImage.height,
       rotation: sourceImage.rotation,
       isBackground: false,
       filters: {},
       eraserLines: [],
-      pendingResult: { sourceId: sourceImage.id, category },
+      pendingResult: { sourceId: sourceImage.id, category, library },
     });
     updateImage(sourceImage.id, {
       isHealing: false,
@@ -224,6 +300,216 @@ export const CanvasHUD: React.FC = () => {
       editError: undefined,
     });
     setActiveTool('select');
+  };
+
+  const createPromptContainer = () => {
+    const id = `prompt_${Date.now()}`;
+    addImage({
+      ...cleanGeneratedLayerState(),
+      id,
+      name: 'Prompt container',
+      url: PROMPT_CONTAINER_URL,
+      originalUrl: PROMPT_CONTAINER_URL,
+      x: 1280 / 2 - 260,
+      y: 720 / 2 - 146,
+      width: 520,
+      height: 292,
+      rotation: 0,
+      isBackground: false,
+      filters: {},
+      eraserLines: [],
+      isPromptContainer: true,
+      prompt: '',
+      promptModels: ['gemini-3.1-flash'],
+    });
+    setPrompt('');
+    setSelectedGeneratorModels(['gemini-3.1-flash']);
+    setGeneratorRefs([]);
+    setActiveTool('select');
+  };
+
+  const addGeneratorReferences = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const refs = await readReferenceFiles(files, 9);
+    setGeneratorRefs(current => [...current, ...refs].slice(0, 9));
+  };
+
+  const addCreativeReferences = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const refs = await readReferenceFiles(files, 9);
+    setCreativeRefs(current => [...current, ...refs].slice(0, 9));
+  };
+
+  const requestCanvasReference = () => new Promise<string>((resolve, reject) => {
+    const timeout = window.setTimeout(() => reject(new Error('Canvas capture timed out.')), 2600);
+    window.dispatchEvent(new CustomEvent('aisha-request-canvas-reference', {
+      detail: {
+        resolve: (dataUrl: string) => {
+          window.clearTimeout(timeout);
+          resolve(dataUrl);
+        },
+        reject: (message: string) => {
+          window.clearTimeout(timeout);
+          reject(new Error(message));
+        },
+      },
+    }));
+  });
+
+  const cycleCreativeType = (direction: 1 | -1) => {
+    const index = Math.max(0, creativeTypes.findIndex(item => item.id === creativeType));
+    const nextIndex = (index + direction + creativeTypes.length) % creativeTypes.length;
+    setCreativeType(creativeTypes[nextIndex].id);
+  };
+
+  const cycleCreativeGenre = (direction: 1 | -1) => {
+    const index = Math.max(0, creativeGenres.findIndex(item => item.id === creativeGenre));
+    const nextIndex = (index + direction + creativeGenres.length) % creativeGenres.length;
+    setCreativeGenre(creativeGenres[nextIndex].id);
+  };
+
+  const pickCreativeOrbitOption = (
+    event: React.PointerEvent<HTMLDivElement>,
+    options: Array<{ id: string; label: string; icon: React.ReactNode }>,
+    setter: (value: string) => void,
+  ) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const dx = event.clientX - (rect.left + rect.width / 2);
+    const dy = event.clientY - (rect.top + rect.height / 2);
+    const angle = (Math.atan2(dy, dx) + Math.PI / 2 + Math.PI * 2) % (Math.PI * 2);
+    const step = (Math.PI * 2) / options.length;
+    const index = Math.round(angle / step) % options.length;
+    setter(options[index].id);
+  };
+
+  const renderCreativeOrbit = (
+    options: Array<{ id: string; label: string; icon: React.ReactNode }>,
+    selected: string,
+    setter: (value: string) => void,
+    tone: 'magenta' | 'blue',
+    label: string,
+  ) => {
+    const selectedIndex = Math.max(0, options.findIndex(item => item.id === selected));
+    const selectedMeta = options[selectedIndex] || options[0];
+    const radius = 55;
+    return (
+      <div
+        className={`hud-creative-orbit ${tone}`}
+        title={`${label}: ${selectedMeta.label}`}
+        onPointerDown={(event) => {
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+          pickCreativeOrbitOption(event, options, setter);
+        }}
+        onPointerMove={(event) => {
+          if (event.buttons === 1) pickCreativeOrbitOption(event, options, setter);
+        }}
+        onWheel={(event) => {
+          event.preventDefault();
+          const direction = event.deltaY > 0 ? 1 : -1;
+          const nextIndex = (selectedIndex + direction + options.length) % options.length;
+          setter(options[nextIndex].id);
+        }}
+      >
+        {options.map((item, index) => {
+          const angle = ((Math.PI * 2) / options.length) * index - Math.PI / 2;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={item.id === selected ? 'selected' : ''}
+              style={{
+                left: `calc(50% + ${Math.cos(angle) * radius}px)`,
+                top: `calc(50% + ${Math.sin(angle) * radius}px)`,
+              }}
+              title={item.label}
+              onClick={(event) => {
+                event.stopPropagation();
+                setter(item.id);
+              }}
+            >
+              {item.icon}
+            </button>
+          );
+        })}
+        <span
+          className="hud-creative-orbit-knob"
+          style={{ transform: `rotate(${selectedIndex * (360 / options.length)}deg) translateY(-33px)` }}
+        />
+        <span className="hud-creative-orbit-center">
+          {selectedMeta.icon}
+          <small>{selectedMeta.label}</small>
+        </span>
+      </div>
+    );
+  };
+
+  const splitSelectedGrid = async (grid: '2x2' | '3x2' | '3x3') => {
+    if (!selectedImage || isWorking) return;
+    const [cols, rows] = grid.split('x').map(Number);
+    if (!cols || !rows) return;
+    setIsWorking(true);
+    try {
+      const source = await loadImageElement(selectedImage.url);
+      const naturalWidth = source.naturalWidth || source.width;
+      const naturalHeight = source.naturalHeight || source.height;
+      const tileWidth = Math.floor(naturalWidth / cols);
+      const tileHeight = Math.floor(naturalHeight / rows);
+      const layerWidth = selectedImage.width / cols;
+      const layerHeight = selectedImage.height / rows;
+
+      for (let row = 0; row < rows; row += 1) {
+        for (let col = 0; col < cols; col += 1) {
+          const tileCanvas = document.createElement('canvas');
+          tileCanvas.width = tileWidth;
+          tileCanvas.height = tileHeight;
+          const ctx = tileCanvas.getContext('2d');
+          if (!ctx) continue;
+          ctx.drawImage(
+            source,
+            col * tileWidth,
+            row * tileHeight,
+            tileWidth,
+            tileHeight,
+            0,
+            0,
+            tileWidth,
+            tileHeight,
+          );
+          const dataUrl = tileCanvas.toDataURL('image/png');
+          const url = await saveDataUrlToServer(dataUrl, `${selectedImage.name || 'grid'}-${grid}-${row + 1}-${col + 1}.png`);
+          const id = `img_${Date.now()}_grid_${row}_${col}`;
+          addImage({
+            ...cleanGeneratedLayerState(),
+            id,
+            name: `${selectedImage.name || 'Grid'} ${row + 1}.${col + 1}`,
+            url,
+            originalUrl: url,
+            x: selectedImage.x + col * layerWidth + 14,
+            y: selectedImage.y + row * layerHeight + 14,
+            width: Math.max(5, layerWidth - 8),
+            height: Math.max(5, layerHeight - 8),
+            rotation: selectedImage.rotation,
+            isBackground: false,
+            filters: {},
+            eraserLines: [],
+          });
+          addUploadedAsset({
+            id: `upload_grid_${Date.now()}_${row}_${col}`,
+            name: `${selectedImage.name || 'Grid'} ${row + 1}.${col + 1}`,
+            url,
+            width: tileWidth,
+            height: tileHeight,
+            createdAt: Date.now(),
+          });
+        }
+      }
+      setActiveTool('select');
+    } catch (error) {
+      console.error(error);
+      alert(`Split grid failed: ${error instanceof Error ? error.message : 'could not split this image'}`);
+    } finally {
+      setIsWorking(false);
+    }
   };
 
   const createMagicGrabLayer = async () => {
@@ -501,40 +787,155 @@ export const CanvasHUD: React.FC = () => {
 
   const handleGenerate = async () => {
     if (!prompt.trim()) return;
+    const models = selectedGeneratorModels.length ? selectedGeneratorModels : ['gemini-3.1-flash'];
+    const targetContainer = selectedImage?.isPromptContainer ? selectedImage : null;
     setIsWorking(true);
+    if (targetContainer) {
+      updateImage(targetContainer.id, {
+        prompt,
+        promptModels: models,
+        isSwapping: true,
+        processingMode: 'creative',
+        editError: undefined,
+      });
+    }
     try {
       const response = await fetch('http://localhost:3005/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, models: [model] }),
+        body: JSON.stringify({
+          prompt,
+          models,
+          aspectRatio: '16:9',
+          referenceImageUrls: generatorRefs.map(ref => ref.url),
+        }),
       });
       const data = await response.json();
-      if (data.ok && data.results.length > 0) {
-        const generatedUrl = 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?q=80&w=1000&auto=format&fit=crop';
-        const imgObj = new window.Image();
-        imgObj.crossOrigin = 'Anonymous';
-        imgObj.src = generatedUrl;
-        imgObj.onload = () => {
-          addImage({
-            id: `img_${Date.now()}`,
-            name: `Generated ${model}`,
-            url: imgObj.src,
-            x: 1280 / 2 - imgObj.width / 4,
-            y: 720 / 2 - imgObj.height / 4,
-            width: imgObj.width / 2,
-            height: imgObj.height / 2,
-            rotation: 0,
-            isBackground: false,
-            filters: {},
-            eraserLines: [],
-          });
-        };
+      if (!response.ok || !data.ok) throw new Error(data.error || 'Generation failed.');
+      const usableResults = (data.results || []).filter((item: any) => item.url && !item.error);
+      const failedResults = (data.results || []).filter((item: any) => item.error);
+      if (!usableResults.length) throw new Error(failedResults[0]?.error || 'PixVerse did not return an image.');
+
+      await Promise.all(usableResults.map(async (item: any, index: number) => {
+        const generatedUrl = String(item.url);
+        let imgObj: { width: number; height: number } = { width: 1600, height: 900 };
+        try {
+          imgObj = await loadImageElement(generatedUrl);
+        } catch {
+          // Some remote image hosts block dimensions in-browser; keep a sane 16:9 card.
+        }
+        const label = generatorModelOptions.find(option => option.id === item.requestedModel || option.id === item.model)?.label || item.model || 'Generated';
+        if (targetContainer) {
+          createPendingResultLayer(targetContainer, generatedUrl, 'creative', `${label} prompt result`, 'uploaded', index);
+          return;
+        }
+        const fitScale = Math.min(1, 580 / Math.max(imgObj.width, imgObj.height));
+        addImage({
+          ...cleanGeneratedLayerState(),
+          id: `img_${Date.now()}_generated_${index}`,
+          name: `${label} generated`,
+          url: generatedUrl,
+          originalUrl: generatedUrl,
+          x: 1280 / 2 - (imgObj.width * fitScale) / 2 + index * 24,
+          y: 720 / 2 - (imgObj.height * fitScale) / 2 + index * 18,
+          width: imgObj.width * fitScale,
+          height: imgObj.height * fitScale,
+          rotation: 0,
+          isBackground: false,
+          filters: {},
+          eraserLines: [],
+        });
+        addUploadedAsset({
+          id: `upload_generated_${Date.now()}_${index}`,
+          name: `${label} generated`,
+          url: generatedUrl,
+          width: imgObj.width,
+          height: imgObj.height,
+          createdAt: Date.now(),
+        });
+      }));
+
+      if (targetContainer) {
+        updateImage(targetContainer.id, { isSwapping: false, processingMode: null, editError: undefined });
       }
     } catch (error) {
       console.error(error);
-      alert('Failed to connect to backend generation server.');
+      if (targetContainer) {
+        updateImage(targetContainer.id, {
+          isSwapping: false,
+          processingMode: null,
+          editError: error instanceof Error ? error.message : 'Generation failed',
+        });
+      }
+      alert(error instanceof Error ? error.message : 'Failed to connect to backend generation server.');
     } finally {
       setIsWorking(false);
+    }
+  };
+
+  const runCreativeMixer = async () => {
+    if (isWorking) return;
+    const models = selectedCreativeModels.length ? selectedCreativeModels : ['gemini-3.1-flash'];
+    setIsWorking(true);
+    setIsProcessing(true);
+    setProcessingTool('creative');
+    try {
+      const canvasImageUrl = await requestCanvasReference();
+      const creativePlanPrompt = await requestCreativeMixerPlan({
+        canvasImageUrl,
+        userPrompt: creativePrompt,
+        creativityLevel: creativeLevel,
+        creativeType,
+        genre: creativeGenre,
+        references: creativeRefs,
+      });
+      setPrompt(creativePlanPrompt);
+      const response = await fetch('http://localhost:3005/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: creativePlanPrompt,
+          imageUrl: canvasImageUrl,
+          referenceImageUrls: creativeRefs.map(ref => ref.url),
+          models,
+          aspectRatio: '16:9',
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || 'Creative render failed.');
+      const usableResults = (data.results || []).filter((item: any) => item.url && !item.error);
+      const failedResults = (data.results || []).filter((item: any) => item.error);
+      if (!usableResults.length) throw new Error(failedResults[0]?.error || 'PixVerse did not return a creative image.');
+
+      const sourceCanvas: CanvasImage = {
+        ...cleanGeneratedLayerState(),
+        id: `creative_canvas_${Date.now()}`,
+        name: 'Creative canvas reference',
+        url: canvasImageUrl,
+        originalUrl: canvasImageUrl,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        rotation: 0,
+        isBackground: false,
+        filters: {},
+        eraserLines: [],
+      };
+
+      await Promise.all(usableResults.map(async (item: any, index: number) => {
+        const generatedUrl = String(item.url);
+        const label = generatorModelOptions.find(option => option.id === item.requestedModel || option.id === item.model)?.label || item.model || 'Creative';
+        createPendingResultLayer(sourceCanvas, generatedUrl, 'creative', `${label} creative mix`, 'result', index);
+      }));
+      setActiveTool('select');
+    } catch (error) {
+      console.error(error);
+      alert(error instanceof Error ? error.message : 'Creative mixer failed.');
+    } finally {
+      setIsWorking(false);
+      setIsProcessing(false);
+      setProcessingTool(null);
     }
   };
 
@@ -570,36 +971,78 @@ export const CanvasHUD: React.FC = () => {
     </div>
   );
 
-  const renderGeneratorPanel = () => (
-    <div className="hud-generator glass-panel">
-      <div className="hud-popover-header">
-        <span>Iteration Prompt</span>
-        <button className="hud-icon-button" onClick={() => setPanel(null)} title="Close"><X size={14} /></button>
-      </div>
-      <textarea
-        value={prompt}
-        onChange={(event) => setPrompt(event.target.value)}
-        placeholder="Leave an iteration note..."
-      />
-      <div className="hud-generator-row">
-        <select value={model} onChange={(event) => setModel(event.target.value)}>
-          <option value="nano-banana-pro-2k">Nano Banana Pro 2K</option>
-          <option value="gpt2-2k-medium">GPT2 2K Medium</option>
-          <option value="nano-banana-2">Nano Banana 2</option>
-        </select>
-        <div className="hud-generator-tools">
-          <button className="glass-button" type="button" title="Attach references"><Paperclip size={17} /></button>
-          <button className="glass-button" type="button" title="AI enhance prompt"><Sparkles size={17} /></button>
-          <button className="glass-button" type="button" title="Prompt store"><NotebookPen size={17} /></button>
-          <button className="glass-button" type="button" title="Dictate"><Mic size={17} /></button>
-          <button className="glass-button" type="button" title="Generation settings"><Settings size={17} /></button>
+  const renderGeneratorPanel = () => {
+    const isCreativePromptMode = activeTool === 'creative';
+    const activePrompt = isCreativePromptMode ? creativePrompt : prompt;
+    const activeRefs = isCreativePromptMode ? creativeRefs : generatorRefs;
+    const activeModels = isCreativePromptMode ? selectedCreativeModels : selectedGeneratorModels;
+    const setActivePrompt = isCreativePromptMode ? setCreativePrompt : setPrompt;
+    const setActiveModels = isCreativePromptMode ? setSelectedCreativeModels : setSelectedGeneratorModels;
+    const addActiveReferences = isCreativePromptMode ? addCreativeReferences : addGeneratorReferences;
+    const submit = isCreativePromptMode ? runCreativeMixer : handleGenerate;
+    return (
+      <div className={`hud-generator glass-panel ${isCreativePromptMode ? 'hud-generator-creative' : ''}`}>
+        <div className="hud-popover-header">
+          <span>{isCreativePromptMode ? 'Creative Direction' : 'Iteration Prompt'}</span>
+          <button className="hud-icon-button" onClick={() => setPanel(null)} title="Close"><X size={14} /></button>
         </div>
-        <button className="hud-generator-ok" disabled={!prompt.trim() || isWorking} onClick={handleGenerate} title="Generate">
-          {isWorking ? <Loader2 size={18} /> : <Check size={20} />}
-        </button>
+        <textarea
+          value={activePrompt}
+          onChange={(event) => setActivePrompt(event.target.value)}
+          placeholder={isCreativePromptMode ? 'Describe the creative direction, or leave empty and let Theo invent from the canvas...' : 'Leave an iteration note...'}
+        />
+        <div className="hud-generator-row">
+          <div className="hud-model-toggles" role="group" aria-label="Image models">
+            {generatorModelOptions.map((option) => {
+              const active = activeModels.includes(option.id);
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={active ? 'active' : ''}
+                  onClick={() => {
+                    setActiveModels((current) => {
+                      if (current.includes(option.id)) {
+                        const next = current.filter(item => item !== option.id);
+                        return next.length ? next : [option.id];
+                      }
+                      return [...current, option.id];
+                    });
+                  }}
+                  title={`${option.label} ${option.detail}`}
+                >
+                  <span>{option.label}</span>
+                  <small>{option.detail}</small>
+                </button>
+              );
+            })}
+          </div>
+          <div className="hud-generator-tools">
+            <label className="glass-button hud-generator-file" title="Attach references">
+              <Paperclip size={17} />
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                onChange={(event) => {
+                  void addActiveReferences(event.target.files);
+                  event.currentTarget.value = '';
+                }}
+              />
+            </label>
+            <span className="hud-generator-ref-count">{activeRefs.length}/{isCreativePromptMode ? 9 : 9}</span>
+            <button className="glass-button" type="button" title="AI enhance prompt"><Sparkles size={17} /></button>
+            <button className="glass-button" type="button" title="Prompt store"><NotebookPen size={17} /></button>
+            <button className="glass-button" type="button" title="Dictate"><Mic size={17} /></button>
+            <button className="glass-button" type="button" title="Generation settings"><Settings size={17} /></button>
+          </div>
+          <button className="hud-generator-ok" disabled={isWorking || (!isCreativePromptMode && !activePrompt.trim())} onClick={submit} title={isCreativePromptMode ? 'Create creative mix' : 'Generate'}>
+            {isWorking ? <Loader2 size={18} /> : <Check size={20} />}
+          </button>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderLayersPanel = () => (
     <div className="hud-popover hud-layers-panel">
@@ -898,7 +1341,12 @@ export const CanvasHUD: React.FC = () => {
             <button type="button" title="Erase pixels" onClick={() => setActiveTool('erase')}><EraserIcon /></button>
             <button type="button" title="Heal / restore erased pixels" onClick={() => setActiveTool('restore')}><Sparkles size={15} /></button>
           </div>
-          <span className="hud-context-note">Crop, flip, erase, or heal the selected layer.</span>
+          <div className="hud-grid-split-group" role="group" aria-label="Split grid">
+            <button type="button" title="Split 2x2 grid" disabled={isWorking} onClick={() => void splitSelectedGrid('2x2')}><Grid2X2 size={15} /><span>2x2</span></button>
+            <button type="button" title="Split 3x2 grid" disabled={isWorking} onClick={() => void splitSelectedGrid('3x2')}><Grid2X2 size={15} /><span>3x2</span></button>
+            <button type="button" title="Split 3x3 grid" disabled={isWorking} onClick={() => void splitSelectedGrid('3x3')}><Grid2X2 size={15} /><span>3x3</span></button>
+          </div>
+          <span className="hud-context-note">Crop, flip, erase, heal, or split the selected layer.</span>
         </div>
       );
     }
@@ -1336,6 +1784,86 @@ export const CanvasHUD: React.FC = () => {
       );
     }
 
+    if (activeTool === 'creative') {
+      const creativityIndex = Math.max(0, creativeLevels.findIndex(item => item.id === creativeLevel));
+      const creativeBarCount = 12;
+      const creativeProgress = Math.max(0, Math.min(1, creativeValue / 100));
+      const creativeHue = creativeProgress < 0.5
+        ? 46 - creativeProgress * 44
+        : 24 - (creativeProgress - 0.5) * 108;
+      return (
+        <div className="hud-context hud-creative-context glass-panel">
+          <button
+            className="hud-creative-reset-floating"
+            type="button"
+            title="Reset creative mixer"
+            onClick={() => {
+              setCreativeRefs([]);
+              setCreativePrompt('');
+              setCreativeValue(50);
+              setCreativeType('master shot');
+              setCreativeGenre('3D animation');
+              setSelectedCreativeModels(['gemini-3.1-flash']);
+            }}
+          >
+            <RotateCcw size={14} />
+          </button>
+          <div
+            className="hud-creative-meter"
+            title={creativeLevels[creativityIndex].title}
+            style={{
+              '--creative-progress': creativeProgress,
+              '--creative-hue': creativeHue,
+            } as React.CSSProperties}
+          >
+            <div className="hud-creative-bars" aria-hidden="true">
+              {Array.from({ length: creativeBarCount }).map((_, barIndex) => {
+                const barFill = Math.max(0, Math.min(1, creativeProgress * creativeBarCount - barIndex));
+                return (
+                  <i
+                    key={barIndex}
+                    style={{
+                      '--bar-index': barIndex,
+                      '--bar-fill': barFill,
+                      '--creative-progress': creativeProgress,
+                      '--creative-hue': creativeHue,
+                    } as React.CSSProperties}
+                  />
+                );
+              })}
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              value={creativeValue}
+              onChange={(event) => setCreativeValue(Number(event.target.value))}
+              aria-label="Creativity level"
+            />
+            <div className="hud-creative-meter-footer">
+              <span>Creativity Mixer</span>
+              <strong>{creativeLevels[creativityIndex].label}</strong>
+            </div>
+          </div>
+          {renderCreativeOrbit(creativeTypes, creativeType, setCreativeType, 'magenta', 'Type')}
+          {renderCreativeOrbit(creativeGenres, creativeGenre, setCreativeGenre, 'blue', 'Genre')}
+          <button
+            className={`glass-button hud-creative-note-button ${panel === 'generator' ? 'active' : ''}`}
+            type="button"
+            title="Open creative prompt, models, and references"
+            onClick={() => togglePanel('generator')}
+          >
+            <NotebookPen size={16} />
+          </button>
+          <button className="glass-button hud-creative-run" type="button" disabled={isWorking} onClick={runCreativeMixer} title="Generate creative mix">
+            {isWorking ? <Loader2 className="hud-spin hud-spin-violet" size={16} /> : <Sparkles size={16} />}
+            <span>{isWorking ? 'Creating...' : 'Create'}</span>
+          </button>
+        </div>
+      );
+    }
+
     return null;
   };
 
@@ -1347,6 +1875,7 @@ export const CanvasHUD: React.FC = () => {
         <button className={panel === 'generator' ? 'active' : ''} title="Prompt generator" onClick={() => togglePanel('generator')}><NotebookPen size={18} /></button>
         <button className={panel === 'layers' ? 'active' : ''} title="Layers" onClick={() => togglePanel('layers')}><Layers size={18} /></button>
         <span className="hud-quick-separator" aria-hidden="true" />
+        <button title="Add prompt container" onClick={createPromptContainer}><SquarePlus size={18} /></button>
         <button className={panel === 'uploads' ? 'active' : ''} title="Uploaded images" onClick={() => togglePanel('uploads')}><ImageIcon size={18} /></button>
         <button className={panel === 'results' ? 'active' : ''} title="PixVerse result images" onClick={() => togglePanel('results')}><Sparkles size={18} /></button>
       </div>
@@ -1368,6 +1897,16 @@ const EraserIcon = () => (
     <path d="M7 21h13" />
   </svg>
 );
+
+function BoxIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m21 8-9-5-9 5 9 5 9-5Z" />
+      <path d="M3 8v8l9 5 9-5V8" />
+      <path d="M12 13v8" />
+    </svg>
+  );
+}
 
 const FocusModeIcon = ({ mode }: { mode: 'background' | 'foreground' }) => (
   <span className={`focus-mode-icon ${mode}`} aria-hidden="true">

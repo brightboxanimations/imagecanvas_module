@@ -453,6 +453,39 @@ export const requestCameraAgentPlan = async (payload: {
   }
 };
 
+export const requestCreativeMixerPlan = async (payload: {
+  canvasImageUrl: string;
+  userPrompt: string;
+  creativityLevel: 'low' | 'medium' | 'max';
+  creativeType: string;
+  genre: string;
+  references?: EditReference[];
+}) => {
+  const response = await fetch('http://localhost:3005/api/creative-plan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      canvasImageUrl: payload.canvasImageUrl,
+      userPrompt: payload.userPrompt,
+      creativityLevel: payload.creativityLevel,
+      creativeType: payload.creativeType,
+      genre: payload.genre,
+      referenceImageUrls: (payload.references || []).map(ref => ref.url),
+    }),
+  });
+  const text = await response.text();
+  let data: any = {};
+  try {
+    data = JSON.parse(text || '{}');
+  } catch {
+    data = { error: text };
+  }
+  if (!response.ok || !data.ok || !data.prompt) {
+    throw new Error(data.error || text || 'Creative mixer did not return a prompt.');
+  }
+  return String(data.prompt || '').slice(0, PIXVERSE_PROMPT_LIMIT);
+};
+
 export const requestAiEditImage = async (payload: {
   guideImageUrl: string;
   prompt: string;
