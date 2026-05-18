@@ -1,0 +1,25 @@
+import type { CanvasImage } from '../store/useCanvasStore';
+
+export const cleanGeneratedLayerState = (): Partial<CanvasImage> => ({
+  crop: { left: 0, right: 0, top: 0, bottom: 0 },
+  filters: {},
+  eraserLines: [],
+  magicMask: [],
+  magicMaskPreviewUrl: undefined,
+  magicMaskPreviewStatus: 'idle',
+  inpaintMask: [],
+  inpaintMaskPreviewUrl: undefined,
+  inpaintMaskPreviewStatus: 'idle',
+  inpaintRefs: [],
+  cameraGuide: undefined,
+  cameraRefs: [],
+  cameraAssistMode: 'default',
+  pendingPreview: undefined,
+  pendingResult: undefined,
+  isSwapping: false,
+  processingMode: null,
+  editError: undefined,
+  isHealing: false,
+  healingGuideUrl: undefined,
+  healingError: undefined,
+});

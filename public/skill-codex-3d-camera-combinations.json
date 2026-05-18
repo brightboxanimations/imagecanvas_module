@@ -1,0 +1,31 @@
+{
+  "id": "skill-3d-camera-combinations-v2",
+  "name": "3D Camera Two-Point Combinations (Advanced Revealing)",
+  "description": "Rules for interpreting two connected 3D points (Source -> Target) into highly descriptive human-readable camera paths, using explicit revealing terminology.",
+  "logic_parts": {
+    "180_Degree_Rule": "If TARGET is BACK (Red dots): 'Camera turns 180 degrees to reveal the back (opposite) view of the space not visible on this image and that should be consistent with the style, architecture and light of the original space.'",
+    "Base_Position": "Camera is now positioned on the [LEFT/RIGHT/CENTER] SIDE",
+    "Direction": "looking towards the [LEFT/RIGHT/CENTER] [UP/DOWN/FRONT] SIDE of the space",
+    "Revealing": "revealing the [Target_X] [Vertical_Descriptor] of the [TargetSpaceName]",
+    "TargetSpaceName": "back (opposite side of the image) OR space",
+    "Vertical_Descriptor": {
+      "SourceTop_TargetBottom": "down side (topdown view)",
+      "SourceBottom_TargetTop": "upper side (low angle view tilting up)",
+      "TargetTop": "top down side",
+      "TargetBottom": "low angle",
+      "TargetMiddle": "front side"
+    }
+  },
+  "combination_examples": [
+    {
+      "source": "front-bottom-right",
+      "target": "back-top-left",
+      "output": "Camera turns 180 degrees to reveal the back (opposite) view of the space not visible on this image and that should be consistent with the style, architecture and light of the original space.\nCamera is now positioned on the RIGHT SIDE looking towards the LEFT UP SIDE of the space, revealing the left upper side (low angle view tilting up) of the back (opposite side of the image)."
+    },
+    {
+      "source": "back-top-left",
+      "target": "front-bottom-right",
+      "output": "Camera is now positioned on the LEFT SIDE looking towards the RIGHT DOWN SIDE of the space, revealing the right down side (topdown view) of the space."
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "id": "skill-image-extend",
+  "name": "Image Extend Generation",
+  "icon": "🖼️",
+  "description": "Rules for extending the borders of a given image via generating surrounding context.",
+  "prompt": "You are generating a prompt for an Image Extend task. \nThe user is providing a 16:9 canvas with a reference image placed somewhere inside it. The rest of the canvas is transparent.\nYour task is to describe the entire scene naturally, making sure that the new background/environment blends seamlessly with the reference image.\nDo NOT describe the image as a 'canvas with transparent parts'. Instead, describe the final desired scene as a cohesive, complete 16:9 image.\nFocus on wide, sweeping language if the image is scaled down, to imply an expanded environment."
+}

@@ -1,0 +1,181 @@
+# Cinematic Image Editor Debug Notes
+
+Last updated: 2026-05-17
+
+## Product Direction
+
+Build this as a fast Canva/Photoshop-like local editor for composing PixVerse reference images:
+
+- local layer edits must feel immediate;
+- erasing, cropping, moving, shadows, reflections, color grading, and exporting should work without waiting for PixVerse;
+- AI segmentation/inpainting should be used only for features that truly need it;
+- final export/composite can later be sent to PixVerse as one prepared reference.
+
+## Fixed In This Pass
+
+- Added the first blue-mask Inpaint/Swap workflow:
+  - it reuses the Magic Grab SAM/preview path, but renders the guide in light blue so the model can distinguish "swap/change this area" from violet delete-heal;
+  - it supports Auto, Paint, and Unpaint mask modes, brush size, a user prompt box, and up to 3 attached reference images;
+  - it sends the marked guide image plus references through the new `/api/ai-edit` endpoint and keeps the original layer locked with a SWAPPING overlay until the model result returns;
+  - returned results appear as a pending preview on the same layer, then the user can accept to replace the layer or reject to keep editing the mask/prompt.
+- Added the first Camera/Reposition workflow:
+  - a selected layer can hold a draggable camera marker, arrow line, target dot, height, zoom, and rotation;
+  - the guide is rendered into a temporary instruction image, then sent to the same `/api/ai-edit` endpoint with a camera-lock prompt;
+  - returned results are previewed over the same layer with accept/reject, so a bad camera attempt does not destroy the original.
+- Added `src/services/aiEdit.ts` as the shared prompt/reference/render bridge for future AI edit modes.
+- Added backend `/api/ai-edit` as an experimental PixVerse/Nano route for guide-image edits with optional multiple references.
+- Moved crop, flip horizontal, flip vertical, erase, and heal into a single Instruments context instead of giving every small tool a permanent toolbar slot.
+- Added toolbar entry points for Instruments, Inpaint, Camera, and Extend Image. Extend is a placeholder entry point and still needs its generation flow.
+- Group transform no longer resets Konva scale continuously during resize; it now commits the size on transform end, which should reduce the frame/image desync while dragging handles.
+- Fixed a tool-event regression: Inpaint and Camera no longer swallow the pointer-down event at the image layer, so the shared stage logic can actually draw the blue mask or place the camera guide.
+- Mask strokes now remember the exact layer touched at pointer-down, so a first paint stroke continues on that layer even before React selection state re-renders.
+- Opening Magic Grab or Inpaint now resets the shared mask mode to Auto, avoiding the confusing stale-mode case where a click looked inactive because the tool was still in Paint or Unpaint.
+- Entering Camera mode from the bottom toolbar now creates a visible default camera guide immediately on the selected layer.
+- The camera icon inside the Camera context panel now places a fresh camera guide instead of only re-saving the current guide, so it is a real visible action.
+- Camera prompt lock upgraded from the long prompt file:
+  - the code now maps the camera icon to a hidden 12-zone camera station anchor and passes that station explicitly in the prompt;
+  - it also passes the camera look direction, violet target/focus anchor, camera height, zoom/lens feel, and guide distance;
+  - if the user does not explicitly ask to move/reposition/pose the subject, the violet dot is treated only as camera aim/focus and the scene/characters/props are locked in place;
+  - scene preservation now hard-locks architecture, object positions, lighting sources, palette, atmosphere, lens feel, and 3D animated style.
+- Added a real image-aware camera director agent step:
+  - `/api/camera-agent-plan` sends the clean source image and the camera-guide image to Gemini using the private `GEMINI_API_KEY`/`GOOGLE_API_KEY`;
+  - Gemini writes a concise camera-anchor analysis from the actual pixels and visible guide, including scene lock, camera station, camera aim, subject rule, and director note;
+  - the frontend appends that analysis to the deterministic camera prompt before sending the final PixVerse/Nano edit request;
+  - if the Gemini key is missing or the agent fails, the tool falls back to the deterministic prompt instead of blocking camera generation.
+- Camera mode now exposes the agent as an explicit per-layer option:
+  - Default mode uses only the coded camera anchors and is faster/more predictable;
+  - AI Assist mode uses Gemini to read the clean source image plus guide image before render;
+  - the Camera panel has a deterministic-sliders icon and a Sparkles AI icon so the user chooses which path to run.
+- Camera UI and instruction cleanup:
+  - the Camera panel now uses a single Sparkles AI toggle instead of two separate mode buttons;
+  - the explanatory blue mode legend was removed, and the camera textarea is now a visible multi-line field;
+  - camera-position wording no longer triggers subject/object movement unless the user explicitly asks to move a character or object;
+  - Gemini camera analysis now includes lens aim, foreground/midground/background prediction, and optional reference-image interpretation.
+- Camera panel/prompt refinement:
+  - removed the redundant "place camera" icon beside the Camera title;
+  - forced the Camera control bar back into one horizontal row with a fixed 3-line text field;
+  - final camera prompts are now ordered as: source lock, guide-overlay instruction, user direction, optional Gemini analysis, dynamic camera locks, then preservation/output rules;
+  - Gemini camera analysis now requests at least 8 complete sentences and must name visible characters/creatures, landscape/background, foreground, midground, and inferred background from the new camera angle.
+- Local build/typecheck now passes.
+- Added Vite CSS typing so the project compiles under TypeScript 6.
+- Drag/drop now accepts multiple image files.
+- Eraser and Magic Grab brush coordinates now use Konva relative pointer coordinates, so the brush should land on the selected layer instead of drifting.
+- Magic Grab no longer duplicates the full source image. It creates a new transparent PNG layer from the brushed mask bounding area and erases the brushed area from the original layer as a local fallback.
+- Layers can be reordered by dragging in the sidebar.
+- Layers can be duplicated from the sidebar.
+- Delete/Backspace removes the selected layer unless typing in an input.
+- Crop tool now has non-destructive crop sliders for left/right/top/bottom.
+- Reflections now start at the layer bottom edge instead of far below the subject.
+- Shadow offset uses the light gizmo direction plus manual sliders.
+- Restore tool now locally un-erases by clearing eraser/magic masks instead of pretending backend inpainting happened.
+- Export button downloads a PNG from the Konva stage.
+- Background removal tries WebGPU first and falls back to WASM.
+- Main Cannes app remains separate on port 5174; this editor preview is isolated on port 5175.
+- Canvas background defaults to white, with swatches, a custom color picker, and a transparent checkerboard toggle.
+- Removed group-level canvas caching that could clip/warp reflected or shadowed layers.
+- Added a visible floor-shadow ellipse so shadow feedback is visible even before perfect alpha extraction.
+- Magic Grab now uses a local smart-selection pass from brush/click seeds: it grows a mask from similar connected pixels, creates a transparent cutout layer, and replaces the original with a locally healed background approximation.
+- True Canva-grade Magic Grab still needs SAM/SAM2 contour masks plus generative inpainting, but the current local mode is no longer just a duplicate crop.
+- Restore is now a true mask brush mode: eraser strokes remove alpha and restore strokes paint alpha back from the original pixels, with a separate "restore all" action in the sidebar.
+- Added a circular hue color control around the custom color picker.
+- Added a separate Drop Shadow toolbar button; the Sun button is now only for the light-source gizmo.
+- Removed the artificial oval floor-shadow helper that created an ugly squeezed shape under images.
+- Added draggable light-source controls: type, color, intensity, and spread. The light affects image highlights locally and still influences shadow direction.
+- Replaced the always-open sidebar with compact canvas HUD buttons: canvas color, prompt generator, and layers now open only when clicked.
+- Added a contextual top overlay for the selected tool, so light/eraser/restore/magic-grab/crop controls appear only while that tool is active.
+- Added support for up to five saved light sources. Deselecting the Sun tool hides the light gizmos and controls, but the lighting effect remains on the canvas.
+- Each light source can now be selected independently, dragged independently, and edited with type, color, intensity, spread, and angle controls.
+- Light types now behave differently: softbox is broader/softer, point is tighter, and spot uses the angle slider as a directional cone.
+- Added a light reset action that returns to a single no-effect key light without deleting the tool itself.
+- Replaced slider-only crop controls with the same normal crop pattern from the storyboard lightbox: aspect buttons, dark outside area, draggable yellow crop rectangle, rule-of-thirds grid, pixel size readout, close, and apply.
+- The editor crop applies to the selected layer locally as a new cropped PNG data URL, then resizes/repositions the layer to the cropped bounds.
+- Prompt generator now uses the storyboard-style bottom note composer shape: large note text area, model selector, attach/enhance/prompt-store/dictate/settings icons, and a round apply button.
+- Opening the prompt composer hides the extra canvas HUD/toolbar stack visually so the note box no longer piles on top of the other controls.
+- Light type selection now uses separate visual icons for softbox, point light, and spotlight instead of one text dropdown.
+- Live lighting render is capped to a smaller working bitmap and light dragging updates on release, which reduces the slow-motion feeling caused by full-resolution per-pixel recalculation.
+- Added canvas viewport zoom: plus/minus, percentage slider, and wheel/two-finger trackpad zoom over the canvas.
+- Crop is now non-destructive again. It stores crop bounds on the layer and keeps the original image URL intact, so reopening crop can recover/reframe hidden image areas.
+- Added a Canva-style Adjust Image HUD panel with temperature, tint, brightness, contrast, highlights, shadows, whites, blacks, black point, vibrance, saturation, color tint, transparency, black-and-white, invert, sharpness, clarity, vignette, and reset.
+- Moved color/filter work into the offscreen render path, so the editor can support more controls than Konva's basic filters.
+- Added a Focus Blur tool and contextual focus overlay. Current blur is a local lens-preview blur; true foreground/background rack focus still needs segmentation/depth masks.
+- Updated the canvas light gizmos so softbox, point, and spotlight have different glass-style icons on the canvas. The spotlight keeps the direction indicator.
+- Added `CANVAS_AI_TOOLS_PLAN.md` with the real Magic Grab, smart inpainting, and focus-mask backend plan.
+- Fixed the default lighting regression: the editor now starts with a stored light source at 0% intensity, so there is no visible light added by default.
+- Restored drop-shadow controls as their own contextual Shadow tool: distance, angle, blur, opacity, on/off, and reset.
+- Wheel/trackpad zoom now uses a smoother exponential scale step instead of jumping 8% per wheel tick.
+- Double-clicking the canvas exits the current tool and returns to select/move mode.
+- Clicking a layer on the canvas now selects it earlier on pointer-down, which makes selection less dependent on the layers panel.
+- Added basic layer grouping controls in the Layers panel. Check multiple layer boxes, press Group, then dragging one grouped layer moves the group together.
+- The current Magic Grab fallback is now locally constrained around the painted seed to reduce accidental selection of distant objects, but it is still explicitly labeled as a fallback until the SAM/inpaint backend exists.
+- Focus blur no longer pretends to do foreground/background segmentation. The working option is labeled Lens blur; BG/FG blur is disabled until segmentation is implemented.
+- Magic Grab now attempts a real in-browser Segment Anything pass before fallback:
+  - model: `Xenova/slimsam-77-uniform`
+  - runtime: `@huggingface/transformers`
+  - prompt: painted/clicked positive points plus a padded box around the user mark
+  - output: best-IoU contour mask, transparent cutout layer, and locally healed original layer
+  - first use can take time because the browser must download/load the model
+- Magic Grab quality pass:
+  - cutout/mask work now runs on cropped source pixels, capped at 5MP, instead of the smaller displayed layer size;
+  - the grabbed transparent PNG should no longer be visibly pixelated just because the canvas layer was small;
+  - mask edges get a small alpha feather so contours are less stair-stepped;
+  - Magic Grab click seeds are visible as violet points, so a single click can guide SAM without painting a long stroke;
+  - the Grab button shows a violet spinning loader while segmentation/heal is running.
+- Canvas interaction pass:
+  - zoom/scroll is isolated to the canvas workspace; the lower toolbar and HUD controls stay fixed on screen;
+  - layer names are editable inline in the Layers panel;
+  - marquee selection and Command/Shift-click multi-select are wired for grouping, with golden selection frames and a small in-canvas group chip.
+- Reflection/focus UI pass:
+  - the reflection tool is back as its own toolbar button with on/off, distance, skew, opacity, and reset controls;
+  - selected toolbar/HUD buttons use a gold glass glow instead of a weak blue state;
+  - toolbar-only text labels were removed from Restore and Magic Grab so the row stays icon-led;
+  - the Adjust Image panel can be opened and closed by clicking the same bottom toolbar settings icon;
+  - foreground/background focus buttons are selectable and no longer disabled/freeze-feeling, but true smart BG/FG blur still requires the mask backend.
+- Masked focus / Nano heal pass:
+  - foreground/background focus now builds a real foreground matte with the existing `Xenova/modnet` segmentation path and uses that mask to blend sharp pixels against blurred pixels;
+  - focus mode supports lens blur, background blur, and foreground blur with one amount slider;
+  - Magic Grab now returns a violet-marked heal guide image in addition to the temporary local heal and transparent cutout;
+  - after Magic Grab, the damaged source layer is locked with a HEALING overlay while `/api/heal-background` sends the marked guide to PixVerse Nano Banana 2 (`gemini-3.1-flash`, 2160p);
+  - if PixVerse returns an image URL, it swaps into the same layer and clears the overlay; if it fails, the local temporary heal stays in place with an error recorded.
+- Interaction cleanup pass:
+  - marquee selection now treats full-canvas/backdrop layers specially, so sweeping over small foreground layers does not accidentally include the main background image;
+  - the backdrop only joins marquee selection when the sweep covers most of the canvas/background, which keeps normal grouping focused on floating cutouts;
+  - the in-canvas group affordance is now a small glass-style overlapping-squares icon instead of a large yellow `G`;
+  - Magic Grab is now a one-shot action: pressing Grab switches back to Select, locks only the source layer, clears the violet brush overlay, spins the toolbar wand while segmentation runs, then offsets the detached cutout slightly so success is visible;
+  - newly added/grabbed layers now become the sole selected layer, preventing stale multi-selections after generation or drag/drop;
+  - the viewport zoom control hides while any top tool settings or HUD popover is open, so it no longer covers Magic Grab/focus/light controls.
+- Delete-and-heal / targeting pass:
+  - the PixVerse heal prompt now says to delete the violet-marked object/character and restore the background, rather than regenerate the marked area;
+  - the main Aisha skills store now includes `delete any object and heal area`;
+  - SAM masks are merged with the user's clicked/painted seed so the final cutout is less likely to omit marked pixels;
+  - Magic Grab now has Auto, Paint, and Unpaint modes. Auto click creates a click seed; Paint adds brush strokes; Unpaint removes mistaken magic-mask strokes near the cursor;
+  - eraser, restore, and Magic Grab now auto-target the layer being touched instead of requiring manual layer selection first;
+  - active lights now affect only the selected layer, or the selected layer's group, instead of propagating over every layer on the canvas;
+  - background-removal and Magic Grab toolbar icons are visually distinct;
+  - left HUD popovers close when clicking outside them.
+- Magic Grab contour pass:
+  - manual paint and auto-click marks are no longer forcibly unioned into the final SAM mask; they are prompts only, so SAM can snap back to the real object contour;
+  - Auto mode now starts a SAM preview from one click and shows a translucent violet contour/mask preview on the layer instead of only leaving a dot;
+  - Paint mode previews the snapped contour after the stroke ends; Unpaint clears local guide strokes and rebuilds preview after release;
+  - Delete Background now applies a softened/expanded alpha matte from MODNet to reduce eaten foreground details and jagged edge leftovers, though SAM-based background removal remains the stronger future path for arbitrary objects.
+
+## Still Not Truly Implemented
+
+- Inpaint/Swap and Camera/Reposition are wired as full-image guided regeneration, not true masked inpainting. The UI protects the old layer with accept/reject, but prompt tuning and real image tests are still needed.
+- The Camera tool is an MVP guide overlay: draggable camera, arrow, dot, rotation, height, and zoom exist, but it does not yet have a full 3D camera gizmo or dummy-object scene staging.
+- Extend Image has a toolbar button, but the actual outpaint/extend workflow is not implemented yet.
+- Real SAM contour extraction is now attempted in-browser, but production reliability still needs progress UI, model warmup, and better failure messaging.
+- Real generative inpainting/healing is not implemented yet; current healing is fast local diffusion from surrounding pixels. The correct fix is the backend plan in `CANVAS_AI_TOOLS_PLAN.md`.
+- PixVerse CLI is now wired as an experimental full-image repair pass from a violet guide image, not true inpainting. The robust future path is still a dedicated `/api/inpaint` service that receives source image + binary mask and returns only the healed masked area.
+- Group dragging updates through React state and is acceptable for a small number of layers; very large groups may need a dedicated Konva group renderer.
+- Backend `/api/generate` is still mostly a mock/prototype.
+- Magic Grab is a useful local brushed-mask fallback, but not real Canva-grade object segmentation until SAM is wired.
+- Layer thumbnails are not shown in the sidebar yet.
+- Prompt generator HUD is still a local UI shell; prompt store, enhance, dictate, and real PixVerse submission need to be wired into the Aisha generation stack.
+- Light UI is now multi-source, but true After Effects-style light physics would still need deeper compositing work if we want cast shadows and highlights to be physically matched across all layers.
+- Crop is non-destructive inside the editor, but it does not yet upload/save a derivative file to the main storyboard media library.
+
+## Running Preview
+
+- Frontend: http://localhost:5175/
+- Prototype API: http://localhost:3005/
+- Current API process is running in detached `screen` session `aisha-editor-api` so it survives Codex shell command exits.
