@@ -49,7 +49,7 @@ import {
   unionBounds,
 } from '../services/aiEdit';
 import { cleanGeneratedLayerState } from '../services/layerState';
-import { loadImageElement, saveDataUrlToServer } from '../services/fileUpload';
+import { importRemoteImageToServer, loadImageElement, saveDataUrlToServer } from '../services/fileUpload';
 
 type Panel = 'background' | 'generator' | 'layers' | 'adjust' | 'uploads' | 'results' | null;
 
@@ -63,7 +63,13 @@ const generatorModelOptions = [
   { id: 'gemini-3.1-flash', label: 'Nano Banana 2', detail: '4K' },
   { id: 'gemini-3.0', label: 'Nano Banana Pro', detail: '2K' },
   { id: 'gpt-image-2.0', label: 'GPT-2', detail: '2K medium' },
+  { id: 'seedream-4.5', label: 'Seedream 4.5', detail: '2K' },
+  { id: 'seedream-5.0-lite-3k', label: 'Seedream 5 Lite', detail: '3K' },
+  { id: 'seedream-4.5-4k', label: 'Seedream 4.5', detail: '4K' },
+  { id: 'kling-image-o3-4k', label: 'Kling Image O3', detail: '4K' },
+  { id: 'kling-image-v3', label: 'Kling Image V3', detail: '2K' },
 ];
+const defaultCreativeModelIds = ['gemini-3.1-flash'];
 
 const creativeLevels = [
   { id: 'low', label: 'Low', title: 'Logical polish', icon: <CircleDot size={14} /> },
@@ -80,6 +86,7 @@ const creativeTypes = [
   { id: 'poster', label: 'Poster', icon: <Grid2X2 size={14} /> },
   { id: 'ad', label: 'Ad', icon: <Wand2 size={14} /> },
   { id: 'photo', label: 'Photo', icon: <Aperture size={14} /> },
+  { id: 'trailer', label: 'Trailer', icon: <Sparkles size={14} /> },
 ];
 
 const creativeGenres = [
@@ -155,7 +162,8 @@ export const CanvasHUD: React.FC = () => {
   const [creativeType, setCreativeType] = useState('master shot');
   const [creativeGenre, setCreativeGenre] = useState('3D animation');
   const [creativeRefs, setCreativeRefs] = useState<EditReference[]>([]);
-  const [selectedCreativeModels, setSelectedCreativeModels] = useState<string[]>(['gemini-3.1-flash']);
+  const [selectedCreativeModels, setSelectedCreativeModels] = useState<string[]>(defaultCreativeModelIds);
+  const [lastCreativePlanPrompt, setLastCreativePlanPrompt] = useState('');
   const [isWorking, setIsWorking] = useState(false);
   const [resultTab, setResultTab] = useState<ResultCategory>('healed');
   const selectedImage = images.find(image => image.id === selectedId);
@@ -169,7 +177,7 @@ export const CanvasHUD: React.FC = () => {
     : lights;
   const selectedLight = targetLights.find(light => light.id === selectedLightId) || targetLights[0] || lights.find(light => light.id === selectedLightId) || lights[0];
   const defaultShadow = { distance: 38, angle: 90, blur: 28, opacity: 0.45, skewX: 0, scaleY: 1 };
-  const creativeLevel = creativeValue < 34 ? 'low' : creativeValue < 67 ? 'medium' : 'max';
+  const creativeLevel = creativeValue <= 50 ? 'low' : creativeValue <= 90 ? 'medium' : 'max';
 
   const togglePanel = (next: Panel) => setPanel(panel === next ? null : next);
 
@@ -340,10 +348,11 @@ export const CanvasHUD: React.FC = () => {
     setCreativeRefs(current => [...current, ...refs].slice(0, 9));
   };
 
-  const requestCanvasReference = () => new Promise<string>((resolve, reject) => {
+  const requestCanvasReference = (excludeIds: string[] = []) => new Promise<string>((resolve, reject) => {
     const timeout = window.setTimeout(() => reject(new Error('Canvas capture timed out.')), 2600);
     window.dispatchEvent(new CustomEvent('aisha-request-canvas-reference', {
       detail: {
+        excludeIds,
         resolve: (dataUrl: string) => {
           window.clearTimeout(timeout);
           resolve(dataUrl);
@@ -561,7 +570,8 @@ export const CanvasHUD: React.FC = () => {
       requestAiBackgroundHeal(result.healGuideUrl)
         .then((healedUrl) => {
           const currentSource = useCanvasStore.getState().images.find(image => image.id === sourceId) || sourceImage;
-          createPendingResultLayer(currentSource, healedUrl, 'healed', `${sourceImage.name || 'Layer'} healed`);
+          return importRemoteImageToServer(healedUrl, `${sourceImage.name || 'Layer'} healed`)
+            .then(localUrl => createPendingResultLayer(currentSource, localUrl, 'healed', `${sourceImage.name || 'Layer'} healed`));
         })
         .catch((healError) => {
           console.warn('AI background heal failed; keeping local temporary heal.', healError);
@@ -635,8 +645,9 @@ export const CanvasHUD: React.FC = () => {
         prompt: editPrompt,
         references: sourceImage.inpaintRefs || [],
       });
+      const localUrl = await importRemoteImageToServer(url, `${sourceImage.name || 'Layer'} inpainted`);
       const currentSource = useCanvasStore.getState().images.find(image => image.id === sourceImage.id) || sourceImage;
-      createPendingResultLayer(currentSource, url, 'inpainted', `${sourceImage.name || 'Layer'} inpainted`);
+      createPendingResultLayer(currentSource, localUrl, 'inpainted', `${sourceImage.name || 'Layer'} inpainted`);
     } catch (error) {
       console.error(error);
       updateImage(sourceImage.id, {
@@ -702,8 +713,9 @@ export const CanvasHUD: React.FC = () => {
         prompt: editPrompt,
         references: sourceImage.cameraRefs || [],
       });
+      const localUrl = await importRemoteImageToServer(url, `${sourceImage.name || 'Layer'} camera`);
       const currentSource = useCanvasStore.getState().images.find(image => image.id === sourceImage.id) || sourceImage;
-      createPendingResultLayer(currentSource, url, 'camera', `${sourceImage.name || 'Layer'} camera`);
+      createPendingResultLayer(currentSource, localUrl, 'camera', `${sourceImage.name || 'Layer'} camera`);
     } catch (error) {
       console.error(error);
       const message = error instanceof Error ? error.message : 'Camera edit failed';
@@ -760,9 +772,10 @@ export const CanvasHUD: React.FC = () => {
         guideImageUrl,
         prompt: buildStitchPrompt(prompt),
       });
+      const localUrl = await importRemoteImageToServer(url, 'Stitched final');
       createPendingResultLayer(
         { ...selectedImage, x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, rotation: 0 },
-        url,
+        localUrl,
         'stitched',
         'Stitched final',
       );
@@ -817,14 +830,14 @@ export const CanvasHUD: React.FC = () => {
       if (!usableResults.length) throw new Error(failedResults[0]?.error || 'PixVerse did not return an image.');
 
       await Promise.all(usableResults.map(async (item: any, index: number) => {
-        const generatedUrl = String(item.url);
+        const label = generatorModelOptions.find(option => option.id === item.requestedModel || option.id === item.model)?.label || item.model || 'Generated';
+        const generatedUrl = await importRemoteImageToServer(String(item.url), `${label} generated`);
         let imgObj: { width: number; height: number } = { width: 1600, height: 900 };
         try {
           imgObj = await loadImageElement(generatedUrl);
         } catch {
           // Some remote image hosts block dimensions in-browser; keep a sane 16:9 card.
         }
-        const label = generatorModelOptions.find(option => option.id === item.requestedModel || option.id === item.model)?.label || item.model || 'Generated';
         if (targetContainer) {
           createPendingResultLayer(targetContainer, generatedUrl, 'creative', `${label} prompt result`, 'uploaded', index);
           return;
@@ -875,21 +888,53 @@ export const CanvasHUD: React.FC = () => {
 
   const runCreativeMixer = async () => {
     if (isWorking) return;
-    const models = selectedCreativeModels.length ? selectedCreativeModels : ['gemini-3.1-flash'];
+    const models = selectedCreativeModels.length ? selectedCreativeModels : defaultCreativeModelIds;
+    const targetContainer = selectedImage?.isPromptContainer ? selectedImage : null;
+    const hasCanvasMoodboard = images.some(image => !image.isPromptContainer && !image.pendingResult);
+    const deckSource: CanvasImage = targetContainer || {
+      ...cleanGeneratedLayerState(),
+      id: `creative_deck_${Date.now()}`,
+      name: 'Creative result frame',
+      url: PROMPT_CONTAINER_URL,
+      originalUrl: PROMPT_CONTAINER_URL,
+      x: 1280 / 2 - 340,
+      y: 720 / 2 - 191,
+      width: 680,
+      height: 382.5,
+      rotation: 0,
+      isBackground: false,
+      filters: {},
+      eraserLines: [],
+    };
     setIsWorking(true);
     setIsProcessing(true);
     setProcessingTool('creative');
+    if (targetContainer) {
+      updateImage(targetContainer.id, {
+        isSwapping: true,
+        processingMode: 'creative',
+        prompt: creativePrompt,
+        promptModels: models,
+        editError: undefined,
+      });
+    }
     try {
-      const canvasImageUrl = await requestCanvasReference();
+      const excludedCreativeIds = images
+        .filter(image => image.isPromptContainer && !image.pendingResult)
+        .map(image => image.id);
+      const canvasImageUrl = await requestCanvasReference(excludedCreativeIds);
       const creativePlanPrompt = await requestCreativeMixerPlan({
         canvasImageUrl,
         userPrompt: creativePrompt,
         creativityLevel: creativeLevel,
+        creativityAmount: Math.round(creativeValue / 10),
         creativeType,
         genre: creativeGenre,
         references: creativeRefs,
+        hasCanvasMoodboard,
       });
       setPrompt(creativePlanPrompt);
+      setLastCreativePlanPrompt(creativePlanPrompt);
       const response = await fetch('http://localhost:3005/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -907,32 +952,26 @@ export const CanvasHUD: React.FC = () => {
       const failedResults = (data.results || []).filter((item: any) => item.error);
       if (!usableResults.length) throw new Error(failedResults[0]?.error || 'PixVerse did not return a creative image.');
 
-      const sourceCanvas: CanvasImage = {
-        ...cleanGeneratedLayerState(),
-        id: `creative_canvas_${Date.now()}`,
-        name: 'Creative canvas reference',
-        url: canvasImageUrl,
-        originalUrl: canvasImageUrl,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        rotation: 0,
-        isBackground: false,
-        filters: {},
-        eraserLines: [],
-      };
-
       await Promise.all(usableResults.map(async (item: any, index: number) => {
-        const generatedUrl = String(item.url);
         const label = generatorModelOptions.find(option => option.id === item.requestedModel || option.id === item.model)?.label || item.model || 'Creative';
-        createPendingResultLayer(sourceCanvas, generatedUrl, 'creative', `${label} creative mix`, 'result', index);
+        const generatedUrl = await importRemoteImageToServer(String(item.url), `${label} creative mix`);
+        createPendingResultLayer(deckSource, generatedUrl, 'creative', `${label} creative mix`, 'result', index);
       }));
       setActiveTool('select');
     } catch (error) {
       console.error(error);
+      if (targetContainer) {
+        updateImage(targetContainer.id, {
+          isSwapping: false,
+          processingMode: null,
+          editError: error instanceof Error ? error.message : 'Creative mixer failed',
+        });
+      }
       alert(error instanceof Error ? error.message : 'Creative mixer failed.');
     } finally {
+      if (targetContainer) {
+        updateImage(targetContainer.id, { isSwapping: false, processingMode: null });
+      }
       setIsWorking(false);
       setIsProcessing(false);
       setProcessingTool(null);
@@ -973,10 +1012,15 @@ export const CanvasHUD: React.FC = () => {
 
   const renderGeneratorPanel = () => {
     const isCreativePromptMode = activeTool === 'creative';
-    const activePrompt = isCreativePromptMode ? creativePrompt : prompt;
+    const activePrompt = isCreativePromptMode ? (lastCreativePlanPrompt || creativePrompt) : prompt;
     const activeRefs = isCreativePromptMode ? creativeRefs : generatorRefs;
     const activeModels = isCreativePromptMode ? selectedCreativeModels : selectedGeneratorModels;
-    const setActivePrompt = isCreativePromptMode ? setCreativePrompt : setPrompt;
+    const setActivePrompt = isCreativePromptMode
+      ? (value: string) => {
+        setLastCreativePlanPrompt('');
+        setCreativePrompt(value);
+      }
+      : setPrompt;
     const setActiveModels = isCreativePromptMode ? setSelectedCreativeModels : setSelectedGeneratorModels;
     const addActiveReferences = isCreativePromptMode ? addCreativeReferences : addGeneratorReferences;
     const submit = isCreativePromptMode ? runCreativeMixer : handleGenerate;
@@ -991,6 +1035,10 @@ export const CanvasHUD: React.FC = () => {
           onChange={(event) => setActivePrompt(event.target.value)}
           placeholder={isCreativePromptMode ? 'Describe the creative direction, or leave empty and let Theo invent from the canvas...' : 'Leave an iteration note...'}
         />
+        <div className="hud-prompt-meta">
+          <span>{activePrompt.length}/4900</span>
+          {isCreativePromptMode && lastCreativePlanPrompt ? <strong>final prompt sent to PixVerse</strong> : null}
+        </div>
         <div className="hud-generator-row">
           <div className="hud-model-toggles" role="group" aria-label="Image models">
             {generatorModelOptions.map((option) => {
@@ -1803,7 +1851,8 @@ export const CanvasHUD: React.FC = () => {
               setCreativeValue(50);
               setCreativeType('master shot');
               setCreativeGenre('3D animation');
-              setSelectedCreativeModels(['gemini-3.1-flash']);
+              setSelectedCreativeModels(defaultCreativeModelIds);
+              setLastCreativePlanPrompt('');
             }}
           >
             <RotateCcw size={14} />

@@ -457,9 +457,11 @@ export const requestCreativeMixerPlan = async (payload: {
   canvasImageUrl: string;
   userPrompt: string;
   creativityLevel: 'low' | 'medium' | 'max';
+  creativityAmount?: number;
   creativeType: string;
   genre: string;
   references?: EditReference[];
+  hasCanvasMoodboard?: boolean;
 }) => {
   const response = await fetch('http://localhost:3005/api/creative-plan', {
     method: 'POST',
@@ -468,9 +470,11 @@ export const requestCreativeMixerPlan = async (payload: {
       canvasImageUrl: payload.canvasImageUrl,
       userPrompt: payload.userPrompt,
       creativityLevel: payload.creativityLevel,
+      creativityAmount: payload.creativityAmount,
       creativeType: payload.creativeType,
       genre: payload.genre,
       referenceImageUrls: (payload.references || []).map(ref => ref.url),
+      hasCanvasMoodboard: Boolean(payload.hasCanvasMoodboard),
     }),
   });
   const text = await response.text();

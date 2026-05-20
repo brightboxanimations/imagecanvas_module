@@ -779,7 +779,7 @@ body {
   left: 50%;
   bottom: 24px;
   transform: translateX(-50%);
-  width: min(940px, calc(100vw - 120px));
+  width: min(1120px, calc(100vw - 88px));
   padding: 18px;
   z-index: 35;
   border-radius: 18px;
@@ -788,16 +788,40 @@ body {
 
 .hud-generator textarea {
   width: 100%;
-  min-height: 132px;
+  min-height: 180px;
+  max-height: min(52vh, 520px);
   border: 0;
   border-radius: 12px;
   background: rgba(255,255,255,0.025);
   color: rgba(255, 247, 224, 0.94);
-  resize: none;
+  resize: vertical;
   padding: 12px;
   outline: none;
-  font-size: 16px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.46;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.hud-generator-creative textarea {
+  min-height: 260px;
+  font-size: 13px;
+}
+
+.hud-prompt-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 18px;
+  margin-top: 6px;
+  color: rgba(255,255,255,0.5);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.hud-prompt-meta strong {
+  color: rgba(125, 211, 252, 0.78);
+  font-weight: 800;
 }
 
 .hud-generator-row {
@@ -823,9 +847,9 @@ body {
 }
 
 .hud-model-toggles button {
-  min-width: 112px;
+  min-width: 104px;
   height: 42px;
-  padding: 0 11px;
+  padding: 0 9px;
   border-radius: 13px;
   border: 1px solid rgba(255,255,255,0.12);
   background: rgba(255,255,255,0.045);

@@ -1333,16 +1333,23 @@ export const CanvasWorkspace: React.FC = () => {
 
   useEffect(() => {
     const handleCanvasReference = (event: Event) => {
-      const detail = (event as CustomEvent<{ resolve?: (dataUrl: string) => void; reject?: (message: string) => void }>).detail;
+      const detail = (event as CustomEvent<{ excludeIds?: string[]; resolve?: (dataUrl: string) => void; reject?: (message: string) => void }>).detail;
       const stage = stageRef.current;
       if (!stage || !detail?.resolve) {
         detail?.reject?.('Canvas is not ready yet.');
         return;
       }
+      const hiddenNodes = (detail.excludeIds || [])
+        .map(id => stage.findOne(`#${id}`))
+        .filter(Boolean);
       try {
+        hiddenNodes.forEach((node: any) => node.visible(false));
         detail.resolve(stage.toDataURL({ pixelRatio: 1.5, mimeType: 'image/png' }));
       } catch (error) {
         detail.reject?.(error instanceof Error ? error.message : 'Could not capture canvas.');
+      } finally {
+        hiddenNodes.forEach((node: any) => node.visible(true));
+        stage.batchDraw();
       }
     };
     window.addEventListener('aisha-request-canvas-reference', handleCanvasReference);
